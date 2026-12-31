@@ -21,6 +21,8 @@ class DocumentVersion(Base):
             "version",
             name="uq_document_version",
         ),
+        # Target of the composite foreign key on document_chunks.
+        UniqueConstraint("id", "document_id", name="uq_document_versions_id_document"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(

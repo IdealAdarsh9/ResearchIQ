@@ -31,3 +31,30 @@ class DocumentText(BaseModel):
     document_id: UUID
     version: int
     pages: list[PageRead]
+
+
+class ChunkResult(BaseModel):
+    document_id: UUID
+    version: int
+    chunk_count: int
+    created: bool
+
+
+class ChunkRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    chunk_index: int
+    content: str
+    token_count: int
+    page_start: int | None
+    page_end: int | None
+    metadata: dict = Field(validation_alias="chunk_metadata")
+
+
+class ChunkList(BaseModel):
+    document_id: UUID
+    version: int | None
+    document_version_id: UUID | None
+    total: int
+    chunks: list[ChunkRead]

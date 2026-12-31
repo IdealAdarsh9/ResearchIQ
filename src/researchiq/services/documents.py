@@ -65,11 +65,14 @@ async def get_document(
 
 
 async def get_latest_version(
-    db: AsyncSession, document_id: uuid.UUID
+    db: AsyncSession, document_id: uuid.UUID, for_update: bool = False
 ) -> DocumentVersion | None:
-    return await db.scalar(
+    query = (
         select(DocumentVersion)
         .where(DocumentVersion.document_id == document_id)
         .order_by(DocumentVersion.version.desc())
         .limit(1)
     )
+    if for_update:
+        query = query.with_for_update()
+    return await db.scalar(query)

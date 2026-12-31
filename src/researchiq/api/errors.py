@@ -7,6 +7,7 @@ STATUS_CODES: dict[type[Exception], int] = {
     exceptions.InvalidUploadError: 400,
     exceptions.DocumentNotFoundError: 404,
     exceptions.ProcessingConflictError: 409,
+    exceptions.DocumentNotReadyError: 409,
     exceptions.FileTooLargeError: 413,
 }
 
