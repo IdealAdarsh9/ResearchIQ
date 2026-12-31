@@ -1,0 +1,21 @@
+"""Domain errors. Services raise these; the API layer maps them to HTTP."""
+
+
+class InvalidUploadError(Exception):
+    pass
+
+
+class FileTooLargeError(Exception):
+    pass
+
+
+class DocumentNotFoundError(Exception):
+    pass
+
+
+class ProcessingConflictError(Exception):
+    pass
+
+
+class ExtractionError(Exception):
+    """The message is safe to show to the document's owner."""

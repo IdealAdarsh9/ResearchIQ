@@ -1,6 +1,5 @@
-
-from researchiq.models.user import User
 from researchiq.models.document import Document
 from researchiq.models.document_version import DocumentVersion
+from researchiq.models.user import User
 
-__all__ = ["User", "Document", "DocumentVersion"]
+__all__ = ["Document", "DocumentVersion", "User"]

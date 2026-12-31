@@ -3,7 +3,6 @@ from fastapi.testclient import TestClient
 
 from researchiq.main import app
 
-
 client = TestClient(app)
 
 

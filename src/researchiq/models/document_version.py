@@ -1,12 +1,15 @@
-
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from researchiq.database.base import Base
+
+if TYPE_CHECKING:
+    from researchiq.models.document import Document
 
 
 class DocumentVersion(Base):
@@ -43,9 +46,12 @@ class DocumentVersion(Base):
         nullable=False,
     )
 
+    # [{"page": 1, "text": "..."}]; NULL until the version has been processed.
+    pages: Mapped[list[dict] | None] = mapped_column(JSONB)
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=lambda: datetime.now(timezone.utc),
+        default=lambda: datetime.now(UTC),
         nullable=False,
     )
 

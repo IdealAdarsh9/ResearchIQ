@@ -1,16 +1,16 @@
-
 from fastapi import FastAPI
 
-from researchiq.core.config import settings
-from researchiq.api.routes.health import router as health_router
+from researchiq.api.errors import register_error_handlers
 from researchiq.api.routes.documents import router as documents_router
-
+from researchiq.api.routes.health import router as health_router
+from researchiq.core.config import settings
 
 app = FastAPI(
     title=settings.app_name,
     description="Production-grade Agentic RAG Research Assistant",
     version="0.1.0",
 )
+register_error_handlers(app)
 
 app.include_router(
     health_router,

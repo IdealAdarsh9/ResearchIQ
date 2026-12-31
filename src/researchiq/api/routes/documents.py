@@ -1,145 +1,51 @@
-
-import uuid
-import logging
-from pathlib import Path
+from typing import Annotated
 from uuid import UUID
 
-from sqlalchemy import select
-from researchiq.models import Document, User
+from fastapi import APIRouter, File, HTTPException, UploadFile, status
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy.ext.asyncio import AsyncSession
-
-from researchiq.database.session import get_db
+from researchiq.api.deps import CurrentUser, DbSession
+from researchiq.schemas.document import DocumentRead, DocumentText, UploadResponse
+from researchiq.services import documents, processing
 
 router = APIRouter()
 
-STORAGE_DIR = Path("storage/documents")
-ALLOWED_EXTENSIONS = {".pdf", ".docx", ".txt"}
-MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
 
-logger = logging.getLogger(__name__)
-
-
-@router.post("/upload", status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/upload", status_code=status.HTTP_201_CREATED, response_model=UploadResponse
+)
 async def upload_document(
-    file: UploadFile = File(...),
-    db: AsyncSession = Depends(get_db),
+    db: DbSession, user: CurrentUser, file: Annotated[UploadFile, File()]
 ):
-    extension = Path(file.filename or "").suffix.lower()
-
-    if extension not in ALLOWED_EXTENSIONS:
-        raise HTTPException(
-            status_code=400,
-            detail="Only PDF, DOCX, and TXT files are supported.",
-        )
-
-    content = await file.read()
-
-    if not content:
-        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-
-    if len(content) > MAX_FILE_SIZE:
-        raise HTTPException(
-            status_code=413,
-            detail="File size exceeds the 10 MB limit.",
-        )
-
-    document_id = uuid.uuid4()
-    stored_filename = f"{document_id}{extension}"
-
-    STORAGE_DIR.mkdir(parents=True, exist_ok=True)
-    file_path = STORAGE_DIR / stored_filename
-
-    try:
-        file_path.write_bytes(content)
-
-        # Get or create a development user
-        result = await db.execute(
-            select(User).where(User.email == "dev@researchiq.local")
-        )
-        owner = result.scalar_one_or_none()
-
-        if owner is None:
-            owner = User(
-                email="dev@researchiq.local",
-                full_name="Development User",
-            )
-            db.add(owner)
-            await db.flush()
-
-        # Create document associated with the user
-        document = Document(
-            id=document_id,
-            owner_id=owner.id,
-            title=Path(file.filename or "Untitled").stem,
-            filename=stored_filename,
-            status="pending",
-        )
-
-        db.add(document)
-        await db.commit()
-        await db.refresh(document)
-
-    except Exception:
-        logger.exception("Failed to save uploaded document")
-        file_path.unlink(missing_ok=True)
-        await db.rollback()
-        raise HTTPException(
-            status_code=500,
-            detail="Could not save the uploaded document.",
-        )
-
-    return {
-        "message": "Document uploaded successfully.",
-        "document_id": str(document.id),
-        "filename": document.filename,
-        "status": document.status,
-    }
-
-
-@router.get("/")
-async def list_documents(
-    db: AsyncSession = Depends(get_db),
-):
-    result = await db.execute(
-        select(Document).order_by(Document.created_at.desc())
+    document = await documents.create_document(db, user.id, file)
+    return UploadResponse(
+        message="Document uploaded successfully.",
+        document_id=document.id,
+        filename=document.filename,
+        status=document.status,
     )
-    documents = result.scalars().all()
-
-    return [
-        {
-            "document_id": str(document.id),
-            "title": document.title,
-            "filename": document.filename,
-            "status": document.status,
-            "created_at": document.created_at,
-        }
-        for document in documents
-    ]
 
 
-@router.get("/{document_id}")
-async def get_document(
-    document_id: UUID,
-    db: AsyncSession = Depends(get_db),
-):
-    result = await db.execute(
-        select(Document).where(Document.id == document_id)
+@router.get("/", response_model=list[DocumentRead])
+async def list_documents(db: DbSession, user: CurrentUser):
+    return await documents.list_documents(db, user.id)
+
+
+@router.get("/{document_id}", response_model=DocumentRead)
+async def get_document(document_id: UUID, db: DbSession, user: CurrentUser):
+    return await documents.get_document(db, user.id, document_id)
+
+
+@router.post("/{document_id}/process", response_model=DocumentRead)
+async def process_document(document_id: UUID, db: DbSession, user: CurrentUser):
+    return await processing.process_document(db, user.id, document_id)
+
+
+@router.get("/{document_id}/text", response_model=DocumentText)
+async def get_document_text(document_id: UUID, db: DbSession, user: CurrentUser):
+    await documents.get_document(db, user.id, document_id)  # ownership check
+    version = await documents.get_latest_version(db, document_id)
+    if version is None or version.pages is None:
+        raise HTTPException(status_code=409, detail="Document is not processed yet.")
+    return DocumentText(
+        document_id=document_id, version=version.version, pages=version.pages
     )
-    document = result.scalar_one_or_none()
-
-    if document is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Document not found.",
-        )
-
-    return {
-        "document_id": str(document.id),
-        "title": document.title,
-        "filename": document.filename,
-        "status": document.status,
-        "created_at": document.created_at,
-    }
-

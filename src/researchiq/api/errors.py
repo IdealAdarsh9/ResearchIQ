@@ -1,0 +1,21 @@
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from researchiq.services import exceptions
+
+STATUS_CODES: dict[type[Exception], int] = {
+    exceptions.InvalidUploadError: 400,
+    exceptions.DocumentNotFoundError: 404,
+    exceptions.ProcessingConflictError: 409,
+    exceptions.FileTooLargeError: 413,
+}
+
+
+def register_error_handlers(app: FastAPI) -> None:
+    async def handle(request: Request, error: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=STATUS_CODES[type(error)], content={"detail": str(error)}
+        )
+
+    for error_type in STATUS_CODES:
+        app.add_exception_handler(error_type, handle)
