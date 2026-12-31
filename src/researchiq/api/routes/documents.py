@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, File, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 
 from researchiq.api.deps import CurrentUser, DbSession
 from researchiq.schemas.document import (
@@ -11,7 +11,17 @@ from researchiq.schemas.document import (
     DocumentText,
     UploadResponse,
 )
-from researchiq.services import chunking_service, documents, processing
+from researchiq.schemas.embedding import EmbeddingRunResult, EmbeddingStatus
+from researchiq.services import (
+    chunking_service,
+    documents,
+    embedding_service,
+    processing,
+)
+from researchiq.services.embedding_provider import (
+    EmbeddingProvider,
+    get_embedding_provider,
+)
 
 router = APIRouter()
 
@@ -88,3 +98,18 @@ async def get_document_chunks(
         total=total,
         chunks=chunks,
     )
+
+
+@router.post("/{document_id}/embed", response_model=EmbeddingRunResult)
+async def embed_document(
+    document_id: UUID,
+    db: DbSession,
+    user: CurrentUser,
+    provider: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+):
+    return await embedding_service.embed_document(db, user.id, document_id, provider)
+
+
+@router.get("/{document_id}/embeddings", response_model=EmbeddingStatus)
+async def get_embedding_status(document_id: UUID, db: DbSession, user: CurrentUser):
+    return await embedding_service.get_status(db, user.id, document_id)

@@ -9,6 +9,8 @@ STATUS_CODES: dict[type[Exception], int] = {
     exceptions.ProcessingConflictError: 409,
     exceptions.DocumentNotReadyError: 409,
     exceptions.FileTooLargeError: 413,
+    exceptions.EmbeddingProviderError: 502,
+    exceptions.EmbeddingConfigurationError: 503,
 }
 
 

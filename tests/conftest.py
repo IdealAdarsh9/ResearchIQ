@@ -23,6 +23,13 @@ def _test_url():
     return url.set(database=f"{url.database}_test")
 
 
+@pytest.fixture(autouse=True)
+def no_real_credentials(monkeypatch):
+    """Tests must never reach a paid API with the developer's key."""
+    monkeypatch.setattr(settings, "embedding_api_key", None)
+    monkeypatch.setattr(settings, "groq_api_key", None)
+
+
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
@@ -43,6 +50,7 @@ async def db():
 
     async with engine.connect() as connection:
         transaction = await connection.begin()
+        await connection.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await connection.run_sync(Base.metadata.create_all)
         # Commits inside the app only release savepoints within this transaction.
         async with AsyncSession(

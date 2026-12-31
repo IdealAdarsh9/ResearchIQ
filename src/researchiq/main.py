@@ -3,9 +3,8 @@ from fastapi import FastAPI
 from researchiq.api.errors import register_error_handlers
 from researchiq.api.routes.documents import router as documents_router
 from researchiq.api.routes.health import router as health_router
-from researchiq.core.config import settings
 from researchiq.api.routes.llm import router as llm_router
-
+from researchiq.core.config import settings
 
 app = FastAPI(
     title=settings.app_name,
@@ -26,6 +25,7 @@ app.include_router(
     tags=["Documents"],
 )
 app.include_router(llm_router, prefix=settings.api_v1_prefix)
+
 
 @app.get("/")
 async def root():

@@ -13,3 +13,6 @@ htmlcov/
 dist/
 build/
 storage/
+
+# Database dumps contain document text
+backups/

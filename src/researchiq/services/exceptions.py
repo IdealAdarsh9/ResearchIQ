@@ -21,5 +21,13 @@ class DocumentNotReadyError(Exception):
     pass
 
 
+class EmbeddingConfigurationError(Exception):
+    pass
+
+
+class EmbeddingProviderError(Exception):
+    """The message never contains provider responses or document text."""
+
+
 class ExtractionError(Exception):
     """The message is safe to show to the document's owner."""

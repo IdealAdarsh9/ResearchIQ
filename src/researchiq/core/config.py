@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/researchiq/core/config.py -> project root is three levels above core/
@@ -18,6 +18,16 @@ class Settings(BaseSettings):
     llm_provider: str = "groq"
     groq_api_key: str | None = None
     groq_model: str = "openai/gpt-oss-20b"
+
+    # Embeddings (separate from the LLM credentials above)
+    embedding_provider: str = "gemini"
+    embedding_api_key: SecretStr | None = None
+    embedding_model: str = "gemini-embedding-2"
+    # Must match the vector column size; changing it requires a migration.
+    embedding_dimensions: int = 768
+    embedding_batch_size: int = Field(default=20, ge=1, le=100)
+    embedding_max_retries: int = Field(default=3, ge=0, le=8)
+    embedding_timeout_seconds: float = Field(default=30, gt=0)
 
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
@@ -38,6 +48,14 @@ class Settings(BaseSettings):
     def check_chunk_overlap(self) -> "Settings":
         if self.chunk_overlap_tokens >= self.chunk_size_tokens:
             raise ValueError("chunk_overlap_tokens must be less than chunk_size_tokens")
+        return self
+
+    @model_validator(mode="after")
+    def check_embedding_dimensions(self) -> "Settings":
+        if self.embedding_dimensions != 768:
+            raise ValueError(
+                "embedding_dimensions must be 768, the size of the database column"
+            )
         return self
 
 
