@@ -12,6 +12,10 @@ class Settings(BaseSettings):
     api_v1_prefix: str = "/api/v1"
 
     database_url: str
+        # LLM configuration
+    llm_provider: str = "groq"
+    groq_api_key: str | None = None
+    groq_model: str = "openai/gpt-oss-20b"
 
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
