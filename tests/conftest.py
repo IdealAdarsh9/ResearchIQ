@@ -28,6 +28,7 @@ def no_real_credentials(monkeypatch):
     """Tests must never reach a paid API with the developer's key."""
     monkeypatch.setattr(settings, "embedding_api_key", None)
     monkeypatch.setattr(settings, "groq_api_key", None)
+    monkeypatch.setattr(settings, "reranker_api_key", None)
 
 
 @pytest.fixture

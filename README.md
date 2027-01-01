@@ -1,34 +1,389 @@
-## Semantic search
+# ResearchIQ
 
-Finds the chunks of your documents that are closest in meaning to a question, even
-when they share no words. The query is embedded with the same Gemini model as the
-documents and compared by cosine distance in PostgreSQL (pgvector). It returns
-passages, not a generated answer.
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-blue)
+[![GitHub repository](https://img.shields.io/badge/GitHub-IdealAdarsh9%2FResearchIQ-181717?logo=github)](https://github.com/IdealAdarsh9/ResearchIQ)
 
-Documents must be processed, chunked and embedded first.
+**An intelligent document research and question-answering platform powered by Retrieval-Augmented Generation.**
 
-```bash
-curl -X POST http://localhost:8000/api/v1/search/semantic \
-  -H "Content-Type: application/json" \
-  -d '{"query": "What are the main findings?", "top_k": 5, "document_id": null}'
+ResearchIQ helps you find the passages that matter in your own PDF, DOCX and TXT
+documents. It extracts and chunks text, indexes it for meaning and for exact words,
+and returns ranked passages with page references.
+
+> **Status:** the retrieval layer is working. Answer generation grounded in your
+> documents is **planned, not yet implemented**. This is a learning and portfolio
+> project and is not ready for production deployment.
+
+## Contents
+
+- [Key features](#key-features)
+- [Architecture](#architecture)
+- [Technology stack](#technology-stack)
+- [Project structure](#project-structure)
+- [Getting started](#getting-started)
+- [Environment variables](#environment-variables)
+- [API](#api)
+- [How retrieval works](#how-retrieval-works)
+- [Database design](#database-design)
+- [Testing](#testing)
+- [Development workflow](#development-workflow)
+- [Security](#security)
+- [Roadmap](#roadmap)
+
+## Key features
+
+- Upload PDF, DOCX and TXT documents and extract their text, page by page for PDFs.
+- Token-based chunking with overlap and page references.
+- Gemini embeddings stored in PostgreSQL with pgvector.
+- Semantic search, PostgreSQL full-text keyword matching, and hybrid search with
+  Reciprocal Rank Fusion (RRF).
+- Cross-encoder reranking with Cohere.
+- Document ownership filtering on document and search endpoints.
+- Async FastAPI application with async SQLAlchemy.
+- A basic Groq text-generation endpoint (not yet connected to retrieval).
+
+## Architecture
+
+```mermaid
+flowchart TD
+    User([Client]) --> API[FastAPI]
+
+    subgraph Ingestion
+        API -->|upload| Files[(Local file storage)]
+        Files --> Extract[Text extraction]
+        Extract --> Chunk[Chunking]
+        Chunk --> Embed[Embedding service]
+    end
+
+    Embed <--> Gemini[Gemini Embedding API]
+    Extract --> DB[(PostgreSQL + pgvector)]
+    Chunk --> DB
+    Embed --> DB
+
+    subgraph Retrieval
+        API -->|query| Semantic[Semantic search]
+        API -->|query| Keyword[Keyword search]
+        Semantic --> RRF[Reciprocal Rank Fusion]
+        Keyword --> RRF
+        RRF --> Rerank[Reranking]
+        Rerank --> Passages[Ranked passages]
+    end
+
+    Semantic <--> Gemini
+    Semantic --> DB
+    Keyword --> DB
+    Rerank <--> Cohere[Cohere Rerank API]
+    API -->|"/llm/generate"| Groq[Groq API]
 ```
 
-| Field | Rules |
-|---|---|
-| `query` | 1 to 2000 characters after trimming |
-| `top_k` | 1 to 50, default 5 |
-| `document_id` | Optional. Limits the search to one of your documents |
+Processing, chunking and embedding are separate requests, so each stage can be
+inspected and retried. Routes stay thin; business logic lives in `services/`.
 
-Response:
+## Technology stack
 
+| Technology | Role | Version constraint |
+|---|---|---|
+| Python | Language | 3.12+ |
+| FastAPI, Uvicorn | HTTP API and server | `>=0.170.4`, `>=0.58.0` |
+| PostgreSQL | Relational data and full-text search | 16 (Docker image) |
+| pgvector | Vector storage and HNSW index | 0.8.7 (image), client `>=0.5.1` |
+| SQLAlchemy, asyncpg | Async database access | `>=2.1.10`, `>=0.32.0` |
+| Alembic | Schema migrations | `>=1.20.1` |
+| Pydantic Settings | Configuration | `>=2.16.4` |
+| pypdf, python-docx | Text extraction | `>=7.4.2`, `>=1.2.0` |
+| tiktoken | Token counting (`cl100k_base`) | `>=0.14.0` |
+| google-genai | Gemini embeddings (`gemini-embedding-2`, 768 dimensions) | `>=3.12.0` |
+| httpx | Cohere Rerank calls (`rerank-v5.0-fast`) | `>=0.29.0` |
+| groq | LLM client (`openai/gpt-oss-20b`) | `>=1.7.0` |
+| pytest, Ruff | Tests and linting | `>=9.2.0`, `>=0.17.8` |
+| uv | Environments and dependencies | |
+
+Exact resolved versions are in `uv.lock`.
+
+## Project structure
+
+```text
+ResearchIQ/
+├── src/researchiq/
+│   ├── api/            # Routes, dependencies, error-to-HTTP mapping
+│   │   └── routes/     # health, documents, search, llm
+│   ├── core/           # Settings
+│   ├── database/       # Engine, sessions, declarative base
+│   ├── models/         # SQLAlchemy models
+│   ├── schemas/        # Pydantic request and response models
+│   ├── services/       # Extraction, chunking, embedding, retrieval, reranking
+│   └── main.py         # FastAPI application
+├── migrations/         # Alembic environment and versions
+├── tests/              # pytest suite
+├── docker-compose.yml  # PostgreSQL with pgvector
+├── alembic.ini
+├── pyproject.toml
+├── uv.lock
+└── .env.example
+```
+
+Uploaded files are written to `storage/documents/`, which is created at runtime and
+ignored by Git.
+
+## Getting started
+
+### Prerequisites
+
+- Python 3.12 and [uv](https://docs.astral.sh/uv/)
+- Docker with Compose (Docker Desktop on macOS and Windows)
+- A Gemini API key, for embeddings and search
+- A Cohere API key, only for reranked search
+- A Groq API key, only for `/llm/generate`
+
+The commands below are for macOS and Linux. On Windows use WSL2 or adapt them.
+
+### Installation
+
+```bash
+git clone https://github.com/IdealAdarsh9/ResearchIQ.git
+cd ResearchIQ
+uv sync
+cp .env.example .env          # then add your API keys to .env
+
+docker compose up -d postgres
+docker compose ps             # wait until the service is "healthy"
+uv run alembic upgrade head
+uv run uvicorn researchiq.main:app --reload
+```
+
+Open the interactive Swagger documentation at <http://127.0.0.1:8000/docs>.
+
+The first chunking request downloads the tokenizer vocabulary, so it needs internet
+access.
+
+## Environment variables
+
+Set these in `.env`. Never commit that file.
+
+| Variable | Purpose | Default | Required |
+|---|---|---|---|
+| `DATABASE_URL` | Async PostgreSQL URL | none | Yes |
+| `APP_NAME` | Application title | `ResearchIQ` | No |
+| `ENVIRONMENT` | Only `development` allows the built-in user | `development` | No |
+| `API_V1_PREFIX` | API path prefix | `/api/v1` | No |
+| `LLM_PROVIDER` | LLM provider name (the code always uses Groq) | `groq` | No |
+| `GROQ_API_KEY` | e.g. `your-groq-key` | none | For `/llm/generate` |
+| `GROQ_MODEL` | Groq model | `openai/gpt-oss-20b` | No |
+| `EMBEDDING_PROVIDER` | Only `gemini` is supported | `gemini` | No |
+| `EMBEDDING_API_KEY` | e.g. `your-gemini-key` | none | For embedding and search |
+| `EMBEDDING_MODEL` | Embedding model | `gemini-embedding-2` | No |
+| `EMBEDDING_DIMENSIONS` | Must be `768` | `768` | No |
+| `EMBEDDING_BATCH_SIZE` | Chunks per request (1–100) | `20` | No |
+| `EMBEDDING_MAX_RETRIES` | Retries (0–8) | `3` | No |
+| `EMBEDDING_TIMEOUT_SECONDS` | Request timeout | `30` | No |
+| `RRF_K` | RRF constant | `60` | No |
+| `HYBRID_CANDIDATES` | Results each method contributes (50–500) | `50` | No |
+| `RERANKER_PROVIDER` | Only `cohere` is supported | `cohere` | No |
+| `RERANKER_API_KEY` | e.g. `your-cohere-key` | none | For reranked search |
+| `RERANKER_MODEL` | e.g. `rerank-v5.0-pro` | `rerank-v5.0-fast` | No |
+| `RERANKER_TIMEOUT_SECONDS` | Timeout per attempt | `10` | No |
+| `RERANKER_MAX_RETRIES` | Retries (0–5) | `2` | No |
+| `RERANKER_MAX_CANDIDATES` | Most chunks sent (1–100) | `50` | No |
+| `RERANKER_MAX_DOCUMENT_CHARS` | Characters sent per chunk | `8000` | No |
+| `RERANKER_MAX_TOTAL_CHARS` | Characters sent per request | `200000` | No |
+| `STORAGE_DIR` | Upload directory | `<project>/storage/documents` | No |
+| `MAX_UPLOAD_BYTES` | Upload size limit | `10485760` (10 MiB) | No |
+| `MAX_PDF_PAGES` | PDF page limit | `500` | No |
+| `MAX_EXTRACTED_CHARS` | Extracted text limit | `2000000` | No |
+| `CHUNK_SIZE_TOKENS` | Chunk size (16–8000) | `800` | No |
+| `CHUNK_OVERLAP_TOKENS` | Overlap, less than chunk size | `120` | No |
+
+Tests also read `TEST_DATABASE_URL`. By default they use the database name from
+`DATABASE_URL` with `_test` appended.
+
+## API
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/` | Welcome message |
+| `GET` | `/api/v1/health` | Application health |
+| `GET` | `/api/v1/health/database` | Database connectivity |
+| `POST` | `/api/v1/documents/upload` | Upload a document |
+| `GET` | `/api/v1/documents/` | List your documents |
+| `GET` | `/api/v1/documents/{document_id}` | Document and processing status |
+| `POST` | `/api/v1/documents/{document_id}/process` | Extract text |
+| `GET` | `/api/v1/documents/{document_id}/text` | Extracted text |
+| `POST` | `/api/v1/documents/{document_id}/chunk` | Create chunks |
+| `GET` | `/api/v1/documents/{document_id}/chunks` | List chunks |
+| `POST` | `/api/v1/documents/{document_id}/embed` | Embed chunks |
+| `GET` | `/api/v1/documents/{document_id}/embeddings` | Embedding progress |
+| `POST` | `/api/v1/search/semantic` | Search by meaning |
+| `POST` | `/api/v1/search/hybrid` | Meaning and keywords |
+| `POST` | `/api/v1/search/reranked` | Hybrid, then rerank |
+| `POST` | `/api/v1/llm/generate` | Send a prompt to the LLM |
+
+### Health
+
+```bash
+curl http://127.0.0.1:8000/api/v1/health
+```
+
+```json
+{"status": "healthy", "application": "ResearchIQ", "environment": "development"}
+```
+
+`/api/v1/health/database` returns `{"status": "healthy", "database": "connected"}`,
+or `503`.
+
+### Upload, list and retrieve
+
+```bash
+curl -F "file=@paper.pdf" http://127.0.0.1:8000/api/v1/documents/upload
+curl http://127.0.0.1:8000/api/v1/documents/
+curl http://127.0.0.1:8000/api/v1/documents/$ID
+```
+
+Upload returns `201`:
+
+<!-- schema: UploadResponse -->
+```json
+{
+  "message": "Document uploaded successfully.",
+  "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+  "filename": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13.pdf",
+  "status": "pending"
+}
+```
+
+Retrieval returns one object like this; listing returns an array of them:
+
+<!-- schema: DocumentRead -->
+```json
+{
+  "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+  "title": "paper",
+  "filename": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13.pdf",
+  "status": "completed",
+  "error_message": null,
+  "created_at": "2027-01-01T10:00:00Z"
+}
+```
+
+Errors: `400` unsupported, empty or mismatched file; `413` too large; `404` unknown
+document.
+
+### Process and read text
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/documents/$ID/process
+curl http://127.0.0.1:8000/api/v1/documents/$ID/text
+```
+
+Processing returns the document, with `status` `completed` or `failed` (and an
+`error_message`). Scanned PDFs need OCR, which is not supported. Text response:
+
+<!-- schema: DocumentText -->
+```json
+{
+  "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+  "version": 1,
+  "pages": [{"page": 1, "text": "..."}]
+}
+```
+
+`409` means already processing or completed (`process`), or not processed (`text`).
+
+### Chunks
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/documents/$ID/chunk
+curl "http://127.0.0.1:8000/api/v1/documents/$ID/chunks?limit=100&offset=0"
+```
+
+<!-- schema: ChunkResult -->
+```json
+{"document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13", "version": 1, "chunk_count": 12, "created": true}
+```
+
+Repeating the request returns `"created": false`. `limit` is 1–500. Listing returns:
+
+<!-- schema: ChunkList -->
+```json
+{
+  "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+  "version": 1,
+  "document_version_id": "7c1a5e90-2b3f-4d8a-9e6c-0f4b2a8d1c37",
+  "total": 12,
+  "chunks": [
+    {
+      "id": "b84d2f16-6c0a-4b9e-a3d7-5e1f8c2a4b90",
+      "chunk_index": 0,
+      "content": "...",
+      "token_count": 800,
+      "page_start": 1,
+      "page_end": 2,
+      "metadata": {"tokenizer": "cl100k_base"}
+    }
+  ]
+}
+```
+
+### Embeddings
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/documents/$ID/embed
+curl http://127.0.0.1:8000/api/v1/documents/$ID/embeddings
+```
+
+<!-- schema: EmbeddingRunResult -->
+```json
+{
+  "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+  "provider": "gemini",
+  "model": "gemini-embedding-2",
+  "dimensions": 768,
+  "created": 12,
+  "skipped": 0,
+  "failed": 0,
+  "error": null
+}
+```
+
+Progress is reported without returning vectors:
+
+<!-- schema: EmbeddingStatus -->
+```json
+{
+  "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+  "version": 1,
+  "provider": "gemini",
+  "model": "gemini-embedding-2",
+  "dimensions": 768,
+  "status": "completed",
+  "total_chunks": 12,
+  "embedded_chunks": 12,
+  "pending_chunks": 0,
+  "last_embedded_at": "2027-01-01T10:05:00Z"
+}
+```
+
+Rerunning `embed` only sends chunks that have no embedding.
+
+### Search
+
+Semantic and hybrid search take `query` (1–2000 characters), `top_k` (1–50,
+default 5) and an optional `document_id`. Reranked search also takes `candidate_k`
+(up to 50, at least `top_k`; default 20, or `top_k` if larger).
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/search/semantic \
+  -H "Content-Type: application/json" \
+  -d '{"query": "What are the main findings?", "top_k": 5}'
+```
+
+<!-- schema: SemanticSearchResponse -->
 ```json
 {
   "query": "What are the main findings?",
   "results": [
     {
-      "chunk_id": "<uuid>",
-      "document_id": "<uuid>",
-      "document_name": "research.pdf",
+      "chunk_id": "b84d2f16-6c0a-4b9e-a3d7-5e1f8c2a4b90",
+      "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+      "document_name": "paper.pdf",
       "content": "...",
       "similarity": 0.71,
       "page_number": 3,
@@ -40,60 +395,28 @@ Response:
 }
 ```
 
-`similarity` is `1 - cosine distance` (-1 to 1, higher is closer). It ranks results;
-it is not a probability, and the nearest chunks are returned even when none is
-relevant. `total` counts the returned results. `page_number` is `null` for DOCX and
-TXT files.
-
-Status codes: `404` unknown document, `422` invalid request, `502` embedding
-provider failure, `503` missing embedding key or database failure.
-
-## Hybrid search
-
-Hybrid search runs two retrievals and merges their rankings.
-
-| | Semantic | Keyword |
-|---|---|---|
-| Matches | Meaning, using Gemini embeddings and pgvector | Words, using PostgreSQL full-text search |
-| Good at | Paraphrases and related concepts | Names, acronyms, identifiers, exact phrases |
-| Weak at | Rare exact terms | Different wording |
-
-**Keyword matching** uses the `english` configuration (stemming and stop words) on a
-generated `content_tsv` column with a GIN index. A plain question matches chunks
-containing any of its words; chunks matching the whole query rank first, then those
-with more distinct words, then `ts_rank_cd`. Quotes (`"rank fusion"`), exclusions
-(`-draft`) and `OR` are applied as written. Exclusions affect only the keyword side:
-the semantic side can still return excluded words. Punctuation is not indexed, so
-`C++` is searched as `c`, and full-text search has no typo tolerance.
-
-**Reciprocal Rank Fusion** scores each chunk by its positions, not by the two
-methods' incompatible scores:
-
-    rrf_score = sum over methods of 1 / (k + rank)      rank starts at 1, k = 60
-
-A chunk found by both methods usually beats one found by only one. `rrf_score` is
-only for ordering: with two methods and `k = 60` it is at most about 0.0328. Each
-method contributes up to 50 candidates (`HYBRID_CANDIDATES`, `RRF_K` in `.env`).
+Hybrid search (`/search/hybrid`) returns the same fields, with `rrf_score`,
+`semantic_rank` and `keyword_rank` in place of `similarity`.
 
 ```bash
-curl -X POST http://localhost:8000/api/v1/search/hybrid \
+curl -X POST http://127.0.0.1:8000/api/v1/search/reranked \
   -H "Content-Type: application/json" \
-  -d '{"query": "How does GuardForge prevent prompt injection?", "top_k": 5}'
+  -d '{"query": "How does GuardForge prevent prompt injection?", "top_k": 5, "candidate_k": 20}'
 ```
 
-The request fields are the same as for semantic search. Response:
-
+<!-- schema: RerankedSearchResponse -->
 ```json
 {
   "query": "How does GuardForge prevent prompt injection?",
   "results": [
     {
-      "chunk_id": "<uuid>",
-      "document_id": "<uuid>",
+      "chunk_id": "b84d2f16-6c0a-4b9e-a3d7-5e1f8c2a4b90",
+      "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
       "document_name": "research.pdf",
       "content": "...",
-      "rrf_score": 0.0325,
-      "semantic_rank": 2,
+      "rrf_score": 0.032,
+      "rerank_score": 0.94,
+      "semantic_rank": 1,
       "keyword_rank": 1,
       "page_number": 2,
       "page_end": 3,
@@ -104,25 +427,202 @@ The request fields are the same as for semantic search. Response:
 }
 ```
 
-A `null` rank means that method did not return the chunk. Chunks without embeddings
-can still be found by keywords. If the embedding provider fails, the request returns
-`502`; it does not silently fall back to keyword-only results.
+| Status | Meaning |
+|---|---|
+| `404` | Unknown document, or one you do not own |
+| `422` | Invalid request |
+| `502` | Embedding or reranking provider failed |
+| `503` | Missing embedding or reranker key, or database failure |
+| `504` | Reranking provider timed out |
 
-## Migrations
+### LLM generation
 
 ```bash
-uv run alembic upgrade head     # apply
-uv run alembic current          # check the revision
+curl -X POST http://127.0.0.1:8000/api/v1/llm/generate \
+  -H "Content-Type: application/json" \
+  -d '{"prompt": "Explain RAG in three sentences."}'
 ```
 
-## Running tests
+Returns `{"answer": "...", "model": "openai/gpt-oss-20b"}`, or `502` on any failure.
+It does **not** search your documents.
 
-Tests use a separate `researchiq_test` database and never call Gemini.
+## How retrieval works
+
+| Stage | What it does | Strength |
+|---|---|---|
+| Semantic search | Compares the query embedding with chunk embeddings by cosine distance | Finds paraphrases |
+| Keyword search | PostgreSQL full-text matching (`english` configuration, GIN index) | Finds names, identifiers, exact phrases |
+| RRF | Merges the two rankings by position | No need to compare unlike scores |
+| Reranking | A cross-encoder reads the query and each chunk together | More precise final ordering |
+
+Keyword search is part of hybrid search; it has no endpoint of its own. A plain
+question matches chunks containing any of its words, ranking fuller matches first.
+Quotes, `-word` and `OR` are applied as written, but exclusions do not affect the
+semantic side. Punctuation is not indexed (`C++` is searched as `c`).
+
+**Example.** For "How does GuardForge prevent prompt injection?", semantic search
+can find a passage about "filtering malicious instructions", keyword search finds
+passages naming GuardForge, RRF favours chunks both methods found, and the reranker
+moves the passage that actually answers the question to the top.
+
+### Scores are not interchangeable
+
+| Score | Meaning |
+|---|---|
+| `similarity` | `1 - cosine distance`, from -1 to 1 |
+| `rrf_score` | Sum of `1 / (k + rank)`; at most about 0.0328 with two methods and `k = 60` |
+| `rerank_score` | Cohere relevance, 0 to 1; useful for ordering, not a probability or percentage |
+
+Reranking only reorders candidates that hybrid search found; it cannot recover a
+passage that retrieval missed. Duplicate and blank chunks are skipped. If the
+payload limits are reached, the lowest-ranked candidates are dropped. If Cohere
+fails, the request fails; it does not silently return hybrid order.
+
+Reranking sends the query and candidate chunk text to Cohere, and embedding sends
+document text to Google. Check each provider's data-use terms before using private
+documents. Free or trial keys have rate limits; see
+[Cohere's limits](https://docs.cohere.com/docs/rate-limits).
+
+## Database design
+
+```mermaid
+erDiagram
+    USERS ||--o{ DOCUMENTS : owns
+    DOCUMENTS ||--o{ DOCUMENT_VERSIONS : has
+    DOCUMENT_VERSIONS ||--o{ DOCUMENT_CHUNKS : "split into"
+    DOCUMENT_CHUNKS ||--o{ CHUNK_EMBEDDINGS : "embedded as"
+
+    USERS {
+        uuid id PK
+        string email UK
+        string full_name
+    }
+    DOCUMENTS {
+        uuid id PK
+        uuid owner_id FK
+        string title
+        string filename
+        string status
+        text error_message
+    }
+    DOCUMENT_VERSIONS {
+        uuid id PK
+        uuid document_id FK
+        int version
+        string file_hash
+        jsonb pages
+    }
+    DOCUMENT_CHUNKS {
+        uuid id PK
+        uuid document_id FK
+        uuid document_version_id FK
+        int chunk_index
+        text content
+        tsvector content_tsv
+        int token_count
+        int page_start
+        int page_end
+        jsonb metadata
+    }
+    CHUNK_EMBEDDINGS {
+        uuid id PK
+        uuid chunk_id FK
+        string provider
+        string model
+        int dimensions
+        vector embedding
+    }
+```
+
+- A composite foreign key stops a chunk pointing at another document's version.
+- `content_tsv` is a generated column with a GIN index.
+- Embeddings are `vector(768)` with an HNSW cosine index, one per chunk, provider
+  and model. Search uses only the latest document version.
+- HNSW filters after scanning, so searches enable pgvector's iterative scan.
+
+## Testing
+
+Tests use a separate database and never call Gemini, Groq or Cohere.
 
 ```bash
-uv sync
 docker compose up -d postgres
-docker compose exec postgres createdb -U researchiq researchiq_test  # first time
-uv run ruff check .
-uv run pytest -q
+docker compose exec postgres createdb -U researchiq researchiq_test   # first time
+uv run pytest -v
+uv run ruff check src tests migrations
 ```
+
+Database tests are skipped if the test database is unavailable, so check the
+summary. Keep that database empty and do not run migrations against it: fixtures
+create tables inside a transaction and roll them back. The suite covers extraction,
+chunking, providers (with fake transports), APIs, ownership, transaction handling
+and health.
+
+## Development workflow
+
+```bash
+git checkout -b feature/short-name
+# make changes
+uv run ruff check src tests migrations
+uv run pytest -v
+
+# only when models change; review the generated file before applying it
+uv run alembic revision --autogenerate -m "describe the change"
+uv run alembic upgrade head
+
+git add <files>
+git commit -m "Describe the change"
+git push -u origin feature/short-name
+```
+
+## Security
+
+Implemented:
+
+- Keys are read from environment variables; `.env` is ignored by Git.
+- Document and search queries filter by owner.
+- Uploads have an extension allowlist, signature checks, size, page and text limits,
+  and server-generated file names.
+- Database access goes through SQLAlchemy with bound parameters.
+- Search provider errors are returned without response bodies or credentials.
+
+**Not implemented, and required before exposing this service:**
+
+- **Authentication.** Every request acts as one development user.
+- `/api/v1/llm/generate` has no access control or prompt size limit, so anyone who
+  can reach it can spend your Groq quota.
+- Rate limiting and malware scanning.
+- `docker-compose.yml` publishes port 5432 on all interfaces with a development
+  password. Bind it to `127.0.0.1` and change the password.
+
+## Roadmap
+
+**Completed**
+
+- [x] Upload and text extraction
+- [x] Token-based chunking
+- [x] Gemini embeddings with pgvector
+- [x] Semantic and hybrid search with RRF
+- [x] Cross-encoder reranking
+
+**Planned**
+
+- [ ] Context assembly and grounded answer generation
+- [ ] Citations and source attribution
+- [ ] Query rewriting
+- [ ] Agentic retrieval workflows
+- [ ] Retrieval and answer evaluation
+- [ ] Observability and monitoring
+- [ ] Authentication and production deployment
+
+### Further improvements
+
+Background processing for large documents, document deletion and re-indexing, OCR
+for scanned PDFs, structure-aware chunking, and continuous integration.
+
+## License
+
+No license has been added yet, so no permission to reuse the code is granted.
+
+## Author
+
+**Adarsh Singh** · <https://github.com/IdealAdarsh9>

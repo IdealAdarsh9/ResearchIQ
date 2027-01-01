@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 Query = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
@@ -55,4 +55,31 @@ class HybridSearchResult(BaseModel):
 class HybridSearchResponse(BaseModel):
     query: str
     results: list[HybridSearchResult]
+    total: int
+
+
+DEFAULT_CANDIDATE_K = 20
+
+
+class RerankedSearchRequest(SemanticSearchRequest):
+    # Hybrid results to rerank. Defaults to 20, or top_k if that is larger.
+    candidate_k: int | None = Field(default=None, ge=1, le=50)
+
+    @model_validator(mode="after")
+    def check_candidate_k(self) -> "RerankedSearchRequest":
+        if self.candidate_k is None:
+            self.candidate_k = max(DEFAULT_CANDIDATE_K, self.top_k)
+        elif self.candidate_k < self.top_k:
+            raise ValueError("candidate_k must be at least top_k")
+        return self
+
+
+class RerankedSearchResult(HybridSearchResult):
+    # Cross-encoder relevance from the reranking provider, 0 to 1.
+    rerank_score: float
+
+
+class RerankedSearchResponse(BaseModel):
+    query: str
+    results: list[RerankedSearchResult]
     total: int

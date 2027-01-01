@@ -34,6 +34,17 @@ class Settings(BaseSettings):
     # At least the largest allowed top_k.
     hybrid_candidates: int = Field(default=50, ge=50, le=500)
 
+    # Reranking (cross-encoder). Only needed by /search/reranked.
+    reranker_provider: str = "cohere"
+    reranker_api_key: SecretStr | None = None
+    reranker_model: str = "rerank-v5.0-fast"
+    reranker_timeout_seconds: float = Field(default=10, gt=0)
+    reranker_max_retries: int = Field(default=2, ge=0, le=5)
+    # Limits on what one request may send to the provider.
+    reranker_max_candidates: int = Field(default=50, ge=1, le=100)
+    reranker_max_document_chars: int = Field(default=8000, ge=500)
+    reranker_max_total_chars: int = Field(default=200_000, ge=8000)
+
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
     max_pdf_pages: int = 500

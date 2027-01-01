@@ -12,6 +12,9 @@ STATUS_CODES: dict[type[Exception], int] = {
     exceptions.EmbeddingProviderError: 502,
     exceptions.EmbeddingConfigurationError: 503,
     exceptions.RetrievalError: 503,
+    exceptions.RerankerProviderError: 502,
+    exceptions.RerankerConfigurationError: 503,
+    exceptions.RerankerTimeoutError: 504,
 }
 
 
