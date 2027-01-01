@@ -11,6 +11,7 @@ STATUS_CODES: dict[type[Exception], int] = {
     exceptions.FileTooLargeError: 413,
     exceptions.EmbeddingProviderError: 502,
     exceptions.EmbeddingConfigurationError: 503,
+    exceptions.RetrievalError: 503,
 }
 
 

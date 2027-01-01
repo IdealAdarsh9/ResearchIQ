@@ -29,5 +29,9 @@ class EmbeddingProviderError(Exception):
     """The message never contains provider responses or document text."""
 
 
+class RetrievalError(Exception):
+    """Search could not query the database."""
+
+
 class ExtractionError(Exception):
     """The message is safe to show to the document's owner."""

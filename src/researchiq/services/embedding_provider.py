@@ -51,6 +51,10 @@ class EmbeddingProvider(Protocol):
         """Embed (title, text) pairs, returning one vector per pair in order."""
         ...
 
+    async def embed_query(self, query: str) -> list[float]:
+        """Embed a search query so it can be compared with document vectors."""
+        ...
+
 
 def validate_vectors(
     vectors: list[list[float] | None], expected_count: int, dimensions: int
@@ -83,14 +87,19 @@ class GeminiEmbeddingProvider:
     async def embed_documents(
         self, documents: list[tuple[str, str]]
     ) -> list[list[float]]:
+        return await self._embed(
+            [f"title: {title} | text: {text}" for title, text in documents]
+        )
+
+    async def embed_query(self, query: str) -> list[float]:
+        [vector] = await self._embed([f"task: search result | query: {query}"])
+        return vector
+
+    async def _embed(self, texts: list[str]) -> list[list[float]]:
         # gemini-embedding-2 takes the task as a text prefix. Each text needs its
         # own Content object, otherwise the inputs are merged into one vector.
-        # Queries must later use "task: search result | query: ...".
         contents = [
-            types.Content(
-                parts=[types.Part.from_text(text=f"title: {title} | text: {text}")]
-            )
-            for title, text in documents
+            types.Content(parts=[types.Part.from_text(text=text)]) for text in texts
         ]
         config = types.EmbedContentConfig(output_dimensionality=self.dimensions)
 
@@ -116,7 +125,7 @@ class GeminiEmbeddingProvider:
 
         return validate_vectors(
             [e.values for e in response.embeddings or []],
-            len(documents),
+            len(texts),
             self.dimensions,
         )
 

@@ -60,6 +60,16 @@ async def test_one_batch_request_with_separate_contents():
     assert request["requests"][0]["outputDimensionality"] == 768
 
 
+async def test_query_uses_the_retrieval_task_prefix():
+    provider, requests = provider_with([(200, [GOOD])])
+    assert await provider.embed_query("what is RAG?") == GOOD
+    [sent] = requests[0]["requests"]
+    assert sent["content"]["parts"][0]["text"] == (
+        "task: search result | query: what is RAG?"
+    )
+    assert sent["outputDimensionality"] == 768
+
+
 async def test_rate_limit_is_retried():
     provider, requests = provider_with([(429, []), (200, [GOOD])])
     assert await provider.embed_documents([("T", "a")]) == [GOOD]
