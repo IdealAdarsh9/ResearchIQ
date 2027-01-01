@@ -15,6 +15,9 @@ STATUS_CODES: dict[type[Exception], int] = {
     exceptions.RerankerProviderError: 502,
     exceptions.RerankerConfigurationError: 503,
     exceptions.RerankerTimeoutError: 504,
+    exceptions.LLMProviderError: 502,
+    exceptions.LLMConfigurationError: 503,
+    exceptions.LLMTimeoutError: 504,
 }
 
 

@@ -7,11 +7,11 @@
 
 ResearchIQ helps you find the passages that matter in your own PDF, DOCX and TXT
 documents. It extracts and chunks text, indexes it for meaning and for exact words,
-and returns ranked passages with page references.
+and answers questions from the retrieved passages, citing pages.
 
-> **Status:** the retrieval layer is working. Answer generation grounded in your
-> documents is **planned, not yet implemented**. This is a learning and portfolio
-> project and is not ready for production deployment.
+> **Status:** retrieval and single-turn answers with citations are implemented.
+> This is a learning and portfolio project and is not ready for production
+> deployment.
 
 ## Contents
 
@@ -40,7 +40,8 @@ and returns ranked passages with page references.
 - Token-budgeted context assembly with source attribution.
 - Document ownership filtering on document and search endpoints.
 - Async FastAPI application with async SQLAlchemy.
-- A basic Groq text-generation endpoint (not yet connected to retrieval).
+- Grounded question answering with Groq, with checked source citations.
+- A basic Groq text-generation endpoint (no retrieval).
 
 ## Architecture
 
@@ -68,13 +69,15 @@ flowchart TD
         RRF --> Rerank[Reranking]
         Rerank --> Passages[Ranked passages]
         Passages --> Context[Context assembly]
+        Context --> Answer[Grounded answer]
     end
 
     Semantic <--> Gemini
     Semantic --> DB
     Keyword --> DB
     Rerank <--> Cohere[Cohere Rerank API]
-    API -->|"/llm/generate"| Groq[Groq API]
+    Answer <--> Groq[Groq API]
+    API -->|"/llm/generate"| Groq
 ```
 
 Processing, chunking and embedding are separate requests, so each stage can be
@@ -95,7 +98,7 @@ inspected and retried. Routes stay thin; business logic lives in `services/`.
 | tiktoken | Token counting (`cl100k_base`) | `>=0.14.0` |
 | google-genai | Gemini embeddings (`gemini-embedding-2`, 768 dimensions) | `>=3.12.0` |
 | httpx | Cohere Rerank calls (`rerank-v5.0-fast`) | `>=0.29.0` |
-| groq | LLM client (`openai/gpt-oss-20b`) | `>=1.7.0` |
+| groq | LLM answers (`openai/gpt-oss-20b`) | `>=1.7.0` |
 | pytest, Ruff | Tests and linting | `>=9.2.0`, `>=0.17.8` |
 | uv | Environments and dependencies | |
 
@@ -134,7 +137,7 @@ ignored by Git.
 - Docker with Compose (Docker Desktop on macOS and Windows)
 - A Gemini API key, for embeddings and search
 - A Cohere API key, only for reranked search
-- A Groq API key, only for `/llm/generate`
+- A Groq API key, for `/rag/ask` and `/llm/generate`
 
 The commands below are for macOS and Linux. On Windows use WSL2 or adapt them.
 
@@ -168,7 +171,7 @@ Set these in `.env`. Never commit that file.
 | `ENVIRONMENT` | Only `development` allows the built-in user | `development` | No |
 | `API_V1_PREFIX` | API path prefix | `/api/v1` | No |
 | `LLM_PROVIDER` | LLM provider name (the code always uses Groq) | `groq` | No |
-| `GROQ_API_KEY` | e.g. `your-groq-key` | none | For `/llm/generate` |
+| `GROQ_API_KEY` | e.g. `your-groq-key` | none | For `/rag/ask` and `/llm/generate` |
 | `GROQ_MODEL` | Groq model | `openai/gpt-oss-20b` | No |
 | `EMBEDDING_PROVIDER` | Only `gemini` is supported | `gemini` | No |
 | `EMBEDDING_API_KEY` | e.g. `your-gemini-key` | none | For embedding and search |
@@ -191,6 +194,8 @@ Set these in `.env`. Never commit that file.
 | `CONTEXT_MAX_CHUNKS` | Most passages in a context (1–50) | `10` | No |
 | `CONTEXT_TOKENIZER` | tiktoken encoding used for the budget | `cl100k_base` | No |
 | `CONTEXT_ORDERING_STRATEGY` | `relevance` or `document` | `relevance` | No |
+| `LLM_TIMEOUT_SECONDS` | Groq request timeout | `60` | No |
+| `RAG_MAX_ANSWER_TOKENS` | Answer limit, including reasoning (256–32000) | `2048` | No |
 | `STORAGE_DIR` | Upload directory | `<project>/storage/documents` | No |
 | `MAX_UPLOAD_BYTES` | Upload size limit | `10485760` (10 MiB) | No |
 | `MAX_PDF_PAGES` | PDF page limit | `500` | No |
@@ -221,6 +226,7 @@ Tests also read `TEST_DATABASE_URL`. By default they use the database name from
 | `POST` | `/api/v1/search/hybrid` | Meaning and keywords |
 | `POST` | `/api/v1/search/reranked` | Hybrid, then rerank |
 | `POST` | `/api/v1/search/context` | Rerank, then build LLM context |
+| `POST` | `/api/v1/rag/ask` | Grounded answer with citations |
 | `POST` | `/api/v1/llm/generate` | Send a prompt to the LLM |
 
 ### Health
@@ -499,9 +505,77 @@ An empty `context` means nothing was found or nothing fitted the budget.
 |---|---|
 | `404` | Unknown document, or one you do not own |
 | `422` | Invalid request |
-| `502` | Embedding or reranking provider failed |
-| `503` | Missing embedding or reranker key, or database failure |
-| `504` | Reranking provider timed out |
+| `502` | Embedding, reranking or LLM provider failed |
+| `503` | Missing provider key, or database failure |
+| `504` | Reranking or LLM provider timed out |
+
+### Ask a question
+
+Retrieves, reranks, assembles context and asks the LLM to answer from it. The request
+fields and limits are those of `/search/context`.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/rag/ask \
+  -H "Content-Type: application/json" \
+  -d '{"query": "How does GuardForge protect documents?", "top_k": 5}'
+```
+
+<!-- schema: RAGResponse -->
+```json
+{
+  "query": "How does GuardForge protect documents?",
+  "answer": "GuardForge ... [Source 1].",
+  "status": "answered",
+  "citations": [
+    {
+      "source_id": 1,
+      "chunk_id": "b84d2f16-6c0a-4b9e-a3d7-5e1f8c2a4b90",
+      "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+      "document_name": "research.pdf",
+      "page_number": 2,
+      "page_end": 3
+    }
+  ],
+  "sources": [
+    {
+      "source_id": 1,
+      "chunk_id": "b84d2f16-6c0a-4b9e-a3d7-5e1f8c2a4b90",
+      "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+      "document_name": "research.pdf",
+      "page_number": 2,
+      "page_end": 3,
+      "chunk_index": 1,
+      "rerank_score": 0.94,
+      "rrf_score": 0.032,
+      "semantic_rank": 1,
+      "keyword_rank": 1
+    }
+  ],
+  "context_tokens": 420,
+  "context_chunks": 1,
+  "model": "openai/gpt-oss-20b",
+  "truncated": false
+}
+```
+
+| `status` | Meaning |
+|---|---|
+| `answered` | The answer cites at least one supplied source |
+| `insufficient_context` | The model declined, cited nothing valid, or no passage fitted the budget |
+| `no_results` | Retrieval found nothing; the LLM was not called |
+
+`truncated` means the answer hit `RAG_MAX_ANSWER_TOKENS`.
+
+**What grounding guarantees.** Citations can only refer to passages that were sent to
+the model; other markers are removed, and an answer with no valid citation is
+withheld. This does **not** prove that a cited passage supports the claim, or that
+every sentence is supported. Check important answers against the sources.
+
+**Prompt injection.** Passages are delimited and the system prompt tells the model
+to treat them as data. This reduces the risk but cannot eliminate it. The endpoint
+gives the model no tools, which limits what a successful injection can do.
+
+Retrieved passages and the question are sent to Groq.
 
 ### LLM generation
 
@@ -672,11 +746,10 @@ Implemented:
 - [x] Semantic and hybrid search with RRF
 - [x] Cross-encoder reranking
 - [x] Token-budgeted context assembly
+- [x] Grounded answers with source citations
 
 **Planned**
 
-- [ ] Grounded answer generation
-- [ ] Citations and source attribution
 - [ ] Query rewriting
 - [ ] Agentic retrieval workflows
 - [ ] Retrieval and answer evaluation

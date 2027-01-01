@@ -20,6 +20,9 @@ class Settings(BaseSettings):
     llm_provider: str = "groq"
     groq_api_key: str | None = None
     groq_model: str = "openai/gpt-oss-20b"
+    llm_timeout_seconds: float = Field(default=60, gt=0)
+    # Upper limit for a RAG answer, including the model's reasoning tokens.
+    rag_max_answer_tokens: int = Field(default=2048, ge=256, le=32_000)
 
     # Embeddings (separate from the LLM credentials above)
     embedding_provider: str = "gemini"

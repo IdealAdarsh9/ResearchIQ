@@ -45,5 +45,17 @@ class RerankerTimeoutError(RerankerProviderError):
     pass
 
 
+class LLMConfigurationError(Exception):
+    pass
+
+
+class LLMProviderError(Exception):
+    """The message never contains provider responses or prompt text."""
+
+
+class LLMTimeoutError(LLMProviderError):
+    pass
+
+
 class ExtractionError(Exception):
     """The message is safe to show to the document's owner."""
