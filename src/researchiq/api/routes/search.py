@@ -4,6 +4,8 @@ from fastapi import APIRouter, Depends
 
 from researchiq.api.deps import CurrentUser, DbSession
 from researchiq.schemas.search import (
+    AssembledContext,
+    ContextRequest,
     HybridSearchRequest,
     HybridSearchResponse,
     RerankedSearchRequest,
@@ -12,6 +14,7 @@ from researchiq.schemas.search import (
     SemanticSearchResponse,
 )
 from researchiq.services import (
+    context_assembly_service,
     hybrid_search_service,
     reranking_service,
     retrieval_service,
@@ -86,4 +89,28 @@ async def reranked_search(
     )
     return RerankedSearchResponse(
         query=request.query, results=results, total=len(results)
+    )
+
+
+@router.post("/context", response_model=AssembledContext)
+async def assemble_search_context(
+    request: ContextRequest,
+    db: DbSession,
+    user: CurrentUser,
+    reranker: Annotated[RerankerProvider, Depends(get_reranker_provider)],
+    provider: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+):
+    user_id = user.id
+    await db.commit()  # as above: hold no connection during provider calls
+    return await context_assembly_service.build_context(
+        db,
+        user_id,
+        request.query,
+        provider,
+        reranker,
+        top_k=request.top_k,
+        candidate_k=request.candidate_k,
+        document_id=request.document_id,
+        max_tokens=request.max_context_tokens,
+        ordering=request.ordering,
     )

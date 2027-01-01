@@ -37,6 +37,7 @@ and returns ranked passages with page references.
 - Semantic search, PostgreSQL full-text keyword matching, and hybrid search with
   Reciprocal Rank Fusion (RRF).
 - Cross-encoder reranking with Cohere.
+- Token-budgeted context assembly with source attribution.
 - Document ownership filtering on document and search endpoints.
 - Async FastAPI application with async SQLAlchemy.
 - A basic Groq text-generation endpoint (not yet connected to retrieval).
@@ -66,6 +67,7 @@ flowchart TD
         Keyword --> RRF
         RRF --> Rerank[Reranking]
         Rerank --> Passages[Ranked passages]
+        Passages --> Context[Context assembly]
     end
 
     Semantic <--> Gemini
@@ -185,6 +187,10 @@ Set these in `.env`. Never commit that file.
 | `RERANKER_MAX_CANDIDATES` | Most chunks sent (1–100) | `50` | No |
 | `RERANKER_MAX_DOCUMENT_CHARS` | Characters sent per chunk | `8000` | No |
 | `RERANKER_MAX_TOTAL_CHARS` | Characters sent per request | `200000` | No |
+| `CONTEXT_MAX_TOKENS` | Default and maximum context budget (100–32000) | `4000` | No |
+| `CONTEXT_MAX_CHUNKS` | Most passages in a context (1–50) | `10` | No |
+| `CONTEXT_TOKENIZER` | tiktoken encoding used for the budget | `cl100k_base` | No |
+| `CONTEXT_ORDERING_STRATEGY` | `relevance` or `document` | `relevance` | No |
 | `STORAGE_DIR` | Upload directory | `<project>/storage/documents` | No |
 | `MAX_UPLOAD_BYTES` | Upload size limit | `10485760` (10 MiB) | No |
 | `MAX_PDF_PAGES` | PDF page limit | `500` | No |
@@ -214,6 +220,7 @@ Tests also read `TEST_DATABASE_URL`. By default they use the database name from
 | `POST` | `/api/v1/search/semantic` | Search by meaning |
 | `POST` | `/api/v1/search/hybrid` | Meaning and keywords |
 | `POST` | `/api/v1/search/reranked` | Hybrid, then rerank |
+| `POST` | `/api/v1/search/context` | Rerank, then build LLM context |
 | `POST` | `/api/v1/llm/generate` | Send a prompt to the LLM |
 
 ### Health
@@ -427,6 +434,67 @@ curl -X POST http://127.0.0.1:8000/api/v1/search/reranked \
 }
 ```
 
+### Context assembly
+
+`/search/context` runs reranked search and packs the best passages into one block
+of text, ready to be given to an LLM. **It does not generate an answer.**
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/search/context \
+  -H "Content-Type: application/json" \
+  -d '{"query": "How does GuardForge protect documents?", "top_k": 5, "candidate_k": 20, "max_context_tokens": 4000}'
+```
+
+The fields are those of reranked search, plus `max_context_tokens` (100 up to
+`CONTEXT_MAX_TOKENS`) and `ordering`. Here `top_k` is the most passages to include,
+capped by `CONTEXT_MAX_CHUNKS`.
+
+<!-- schema: AssembledContext -->
+```json
+{
+  "query": "How does GuardForge protect documents?",
+  "context": "[Source 1: research.pdf, pages 2-3]\n<passage>\nRelevant passage...\n</passage>",
+  "sources": [
+    {
+      "source_id": 1,
+      "chunk_id": "b84d2f16-6c0a-4b9e-a3d7-5e1f8c2a4b90",
+      "document_id": "3f2b8c1e-9a4d-4e6b-8f1a-2c5d7e9b0a13",
+      "document_name": "research.pdf",
+      "page_number": 2,
+      "page_end": 3,
+      "chunk_index": 1,
+      "rerank_score": 0.94,
+      "rrf_score": 0.032,
+      "semantic_rank": 1,
+      "keyword_rank": 1
+    }
+  ],
+  "total_chunks": 1,
+  "total_tokens": 26,
+  "max_tokens": 4000,
+  "ordering": "relevance",
+  "omitted": {"duplicates": 0, "over_budget": 0}
+}
+```
+
+- **Budget.** Models charge by tokens and have limited input, so the limit applies
+  to the exact final text, including labels and delimiters. It is not the model's
+  context window: leave room for instructions and the answer. `cl100k_base` is not
+  the tokenizer of `gpt-oss-20b`, so treat the count as approximate for that model
+  and keep a margin.
+- **Selection.** Passages are taken best first and never cut. One that does not fit
+  is skipped, and a smaller lower-ranked one may still be used.
+- **Duplicates.** Repeated IDs, identical text and passages wholly contained in a
+  selected passage of the same document are dropped. Overlapping neighbours stay.
+- **Ordering.** `relevance` (default) puts the best passage first. `document`
+  groups passages by document, best document first, in reading order.
+- **Attribution.** Each `source_id` matches a `[Source N: ...]` label.
+- **Untrusted text.** Passages are delimited, and look-alike markers inside them
+  are altered (`<passage>` becomes `‹passage>`). This does not prevent prompt
+  injection by itself; the answering prompt must treat passages as data only.
+
+An empty `context` means nothing was found or nothing fitted the budget.
+
 | Status | Meaning |
 |---|---|
 | `404` | Unknown document, or one you do not own |
@@ -603,10 +671,11 @@ Implemented:
 - [x] Gemini embeddings with pgvector
 - [x] Semantic and hybrid search with RRF
 - [x] Cross-encoder reranking
+- [x] Token-budgeted context assembly
 
 **Planned**
 
-- [ ] Context assembly and grounded answer generation
+- [ ] Grounded answer generation
 - [ ] Citations and source attribution
 - [ ] Query rewriting
 - [ ] Agentic retrieval workflows

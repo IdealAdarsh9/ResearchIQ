@@ -1,7 +1,9 @@
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
+
+from researchiq.core.config import settings
 
 Query = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
@@ -83,3 +85,50 @@ class RerankedSearchResponse(BaseModel):
     query: str
     results: list[RerankedSearchResult]
     total: int
+
+
+ContextOrdering = Literal["relevance", "document"]
+
+
+class ContextRequest(RerankedSearchRequest):
+    # Both default to the server settings.
+    max_context_tokens: int | None = Field(default=None, ge=100)
+    ordering: ContextOrdering | None = None
+
+    @model_validator(mode="after")
+    def check_budget(self) -> "ContextRequest":
+        if (self.max_context_tokens or 0) > settings.context_max_tokens:
+            raise ValueError(
+                f"max_context_tokens cannot exceed {settings.context_max_tokens}"
+            )
+        return self
+
+
+class ContextSource(BaseModel):
+    source_id: int  # matches "[Source N: ...]" in the context
+    chunk_id: UUID
+    document_id: UUID
+    document_name: str
+    page_number: int | None
+    page_end: int | None
+    chunk_index: int
+    rerank_score: float
+    rrf_score: float
+    semantic_rank: int | None
+    keyword_rank: int | None
+
+
+class OmittedChunks(BaseModel):
+    duplicates: int = 0
+    over_budget: int = 0
+
+
+class AssembledContext(BaseModel):
+    query: str
+    context: str
+    sources: list[ContextSource]
+    total_chunks: int
+    total_tokens: int
+    max_tokens: int
+    ordering: ContextOrdering
+    omitted: OmittedChunks

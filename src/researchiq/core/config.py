@@ -1,6 +1,8 @@
 from pathlib import Path
+from typing import Literal
 
-from pydantic import Field, SecretStr, model_validator
+import tiktoken
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/researchiq/core/config.py -> project root is three levels above core/
@@ -45,6 +47,13 @@ class Settings(BaseSettings):
     reranker_max_document_chars: int = Field(default=8000, ge=500)
     reranker_max_total_chars: int = Field(default=200_000, ge=8000)
 
+    # Context assembly. These limit the evidence passed to an LLM; they are not
+    # the model's context window. The prompt and answer need room on top.
+    context_max_tokens: int = Field(default=4000, ge=100, le=32_000)
+    context_max_chunks: int = Field(default=10, ge=1, le=50)
+    context_tokenizer: str = "cl100k_base"
+    context_ordering_strategy: Literal["relevance", "document"] = "relevance"
+
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
     max_pdf_pages: int = 500
@@ -59,6 +68,13 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @field_validator("context_tokenizer")
+    @classmethod
+    def check_tokenizer(cls, value: str) -> str:
+        if value not in tiktoken.list_encoding_names():
+            raise ValueError(f"Unknown tiktoken encoding: {value}")
+        return value
 
     @model_validator(mode="after")
     def check_chunk_overlap(self) -> "Settings":
