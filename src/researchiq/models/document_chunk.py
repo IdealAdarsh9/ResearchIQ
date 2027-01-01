@@ -3,14 +3,16 @@ from datetime import UTC, datetime
 
 from sqlalchemy import (
     CheckConstraint,
+    Computed,
     DateTime,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
     Integer,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import JSONB, UUID
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from researchiq.database.base import Base
@@ -39,6 +41,7 @@ class DocumentChunk(Base):
             "(page_start >= 1 AND page_end >= page_start)",
             name="ck_document_chunks_pages",
         ),
+        Index("ix_document_chunks_content_tsv", "content_tsv", postgresql_using="gin"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -52,6 +55,12 @@ class DocumentChunk(Base):
     document_version_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
     chunk_index: Mapped[int] = mapped_column(Integer)
     content: Mapped[str] = mapped_column(Text)
+    # Maintained by PostgreSQL for keyword search; loaded only when asked for.
+    content_tsv: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed("to_tsvector('english'::regconfig, content)", persisted=True),
+        deferred=True,
+    )
     token_count: Mapped[int] = mapped_column(Integer)
     # NULL for DOCX and TXT, which have no fixed pages.
     page_start: Mapped[int | None] = mapped_column(Integer)

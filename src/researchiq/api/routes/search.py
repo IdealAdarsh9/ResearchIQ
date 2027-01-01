@@ -3,8 +3,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 
 from researchiq.api.deps import CurrentUser, DbSession
-from researchiq.schemas.search import SemanticSearchRequest, SemanticSearchResponse
-from researchiq.services import retrieval_service
+from researchiq.schemas.search import (
+    HybridSearchRequest,
+    HybridSearchResponse,
+    SemanticSearchRequest,
+    SemanticSearchResponse,
+)
+from researchiq.services import hybrid_search_service, retrieval_service
 from researchiq.services.embedding_provider import (
     EmbeddingProvider,
     get_embedding_provider,
@@ -28,5 +33,22 @@ async def semantic_search(
         db, user_id, request.query, provider, request.top_k, request.document_id
     )
     return SemanticSearchResponse(
+        query=request.query, results=results, total=len(results)
+    )
+
+
+@router.post("/hybrid", response_model=HybridSearchResponse)
+async def hybrid_search(
+    request: HybridSearchRequest,
+    db: DbSession,
+    user: CurrentUser,
+    provider: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+):
+    user_id = user.id
+    await db.commit()  # as above: hold no connection during the embedding call
+    results = await hybrid_search_service.hybrid_search(
+        db, user_id, request.query, provider, request.top_k, request.document_id
+    )
+    return HybridSearchResponse(
         query=request.query, results=results, total=len(results)
     )

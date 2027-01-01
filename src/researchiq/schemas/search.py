@@ -31,3 +31,28 @@ class SemanticSearchResponse(BaseModel):
     query: str
     results: list[SearchResult]
     total: int
+
+
+class HybridSearchRequest(SemanticSearchRequest):
+    pass
+
+
+class HybridSearchResult(BaseModel):
+    chunk_id: UUID
+    document_id: UUID
+    document_name: str
+    content: str
+    # Reciprocal Rank Fusion score. Only useful for ordering; not a similarity.
+    rrf_score: float
+    # Position in each method's ranking (from 1), or null if it was not returned.
+    semantic_rank: int | None
+    keyword_rank: int | None
+    page_number: int | None
+    page_end: int | None
+    chunk_index: int
+
+
+class HybridSearchResponse(BaseModel):
+    query: str
+    results: list[HybridSearchResult]
+    total: int

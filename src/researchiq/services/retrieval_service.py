@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from sqlalchemy import select, text
+from sqlalchemy import Row, Select, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def _read_scope(db: AsyncSession) -> AsyncIterator[None]:
+async def read_scope(db: AsyncSession) -> AsyncIterator[None]:
     """Run reads in a savepoint that is always rolled back.
 
     The rollback undoes SET LOCAL and recovers from a failed statement without
@@ -65,12 +65,12 @@ async def semantic_search(
     try:
         # Check access before paying for an embedding.
         if document_id is not None:
-            async with _read_scope(db):
+            async with read_scope(db):
                 await documents.get_document(db, owner_id, document_id)
 
         vector = await provider.embed_query(query.strip())
 
-        async with _read_scope(db):
+        async with read_scope(db):
             return await _nearest_chunks(
                 db, owner_id, vector, provider, top_k, document_id
             )
@@ -90,10 +90,32 @@ async def _nearest_chunks(
 ) -> list[SearchResult]:
     # HNSW filters rows after the index scan, so other users' vectors could crowd
     # out ours. Iterative scans (pgvector 0.8+) keep scanning until top_k rows
-    # pass the filters, in exact distance order. _read_scope undoes SET LOCAL.
+    # pass the filters, in exact distance order. read_scope undoes SET LOCAL.
     await db.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
 
     distance = ChunkEmbedding.embedding.cosine_distance(vector).label("distance")
+    statement = (
+        select_current_chunks(owner_id, document_id, distance)
+        .join(ChunkEmbedding, ChunkEmbedding.chunk_id == DocumentChunk.id)
+        .where(
+            # Vectors from different models are not comparable.
+            ChunkEmbedding.provider == provider.name,
+            ChunkEmbedding.model == provider.model,
+        )
+        .order_by(distance)
+        .limit(top_k)
+    )
+
+    rows = (await db.execute(statement)).all()
+    return [
+        SearchResult(**chunk_fields(row), similarity=1.0 - row.distance) for row in rows
+    ]
+
+
+def select_current_chunks(
+    owner_id: uuid.UUID, document_id: uuid.UUID | None, *extra_columns
+) -> Select:
+    """The chunks a user may search, shared by every retrieval method."""
     # Ignore chunks left over from older versions of a document.
     latest_version = (
         select(DocumentVersion.id)
@@ -113,38 +135,31 @@ async def _nearest_chunks(
             DocumentChunk.page_start,
             DocumentChunk.page_end,
             DocumentChunk.chunk_index,
-            distance,
+            *extra_columns,
         )
-        .select_from(ChunkEmbedding)
-        .join(DocumentChunk, DocumentChunk.id == ChunkEmbedding.chunk_id)
+        .select_from(DocumentChunk)
         .join(Document, Document.id == DocumentChunk.document_id)
         .where(
             Document.owner_id == owner_id,
             Document.status == "completed",
             DocumentChunk.document_version_id == latest_version,
-            # Vectors from different models are not comparable.
-            ChunkEmbedding.provider == provider.name,
-            ChunkEmbedding.model == provider.model,
             DocumentChunk.content.regexp_match(r"\S"),
         )
-        .order_by(distance)
-        .limit(top_k)
     )
     if document_id is not None:
         statement = statement.where(Document.id == document_id)
+    return statement
 
-    rows = (await db.execute(statement)).all()
-    return [
-        SearchResult(
-            chunk_id=row.id,
-            document_id=row.document_id,
-            # The title is the uploaded file name without its extension.
-            document_name=row.title + Path(row.filename).suffix,
-            content=row.content,
-            similarity=1.0 - row.distance,
-            page_number=row.page_start,
-            page_end=row.page_end,
-            chunk_index=row.chunk_index,
-        )
-        for row in rows
-    ]
+
+def chunk_fields(row: Row) -> dict:
+    """Source metadata common to all search results."""
+    return {
+        "chunk_id": row.id,
+        "document_id": row.document_id,
+        # The title is the uploaded file name without its extension.
+        "document_name": row.title + Path(row.filename).suffix,
+        "content": row.content,
+        "page_number": row.page_start,
+        "page_end": row.page_end,
+        "chunk_index": row.chunk_index,
+    }

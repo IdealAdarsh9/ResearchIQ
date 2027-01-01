@@ -29,6 +29,11 @@ class Settings(BaseSettings):
     embedding_max_retries: int = Field(default=3, ge=0, le=8)
     embedding_timeout_seconds: float = Field(default=30, gt=0)
 
+    # Hybrid search: RRF constant, and how many results each method contributes.
+    rrf_k: int = Field(default=60, ge=1)
+    # At least the largest allowed top_k.
+    hybrid_candidates: int = Field(default=50, ge=50, le=500)
+
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
     max_pdf_pages: int = 500
