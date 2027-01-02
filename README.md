@@ -9,7 +9,7 @@ ResearchIQ helps you find the passages that matter in your own PDF, DOCX and TXT
 documents. It extracts and chunks text, indexes it for meaning and for exact words,
 and answers questions from the retrieved passages, citing pages.
 
-> **Status:** retrieval and single-turn answers with citations are implemented.
+> **Status:** retrieval, cited answers and persistent conversations are implemented.
 > This is a learning and portfolio project and is not ready for production
 > deployment.
 
@@ -41,6 +41,7 @@ and answers questions from the retrieved passages, citing pages.
 - Document ownership filtering on document and search endpoints.
 - Async FastAPI application with async SQLAlchemy.
 - Grounded question answering with Groq, with checked source citations.
+- Persistent conversations with follow-up question rewriting.
 - A basic Groq text-generation endpoint (no retrieval).
 
 ## Architecture
@@ -70,6 +71,9 @@ flowchart TD
         Rerank --> Passages[Ranked passages]
         Passages --> Context[Context assembly]
         Context --> Answer[Grounded answer]
+        History[(Chat history)] --> Rewrite[Follow-up rewrite]
+        Rewrite --> Semantic
+        Rewrite --> Keyword
     end
 
     Semantic <--> Gemini
@@ -196,6 +200,8 @@ Set these in `.env`. Never commit that file.
 | `CONTEXT_ORDERING_STRATEGY` | `relevance` or `document` | `relevance` | No |
 | `LLM_TIMEOUT_SECONDS` | Groq request timeout | `60` | No |
 | `RAG_MAX_ANSWER_TOKENS` | Answer limit, including reasoning (256–32000) | `2048` | No |
+| `CHAT_HISTORY_MAX_MESSAGES` | Recent messages used for follow-ups (0–50) | `6` | No |
+| `CHAT_HISTORY_MAX_TOKENS` | Token budget for that history (100–8000) | `1500` | No |
 | `STORAGE_DIR` | Upload directory | `<project>/storage/documents` | No |
 | `MAX_UPLOAD_BYTES` | Upload size limit | `10485760` (10 MiB) | No |
 | `MAX_PDF_PAGES` | PDF page limit | `500` | No |
@@ -227,6 +233,11 @@ Tests also read `TEST_DATABASE_URL`. By default they use the database name from
 | `POST` | `/api/v1/search/reranked` | Hybrid, then rerank |
 | `POST` | `/api/v1/search/context` | Rerank, then build LLM context |
 | `POST` | `/api/v1/rag/ask` | Grounded answer with citations |
+| `POST` | `/api/v1/chat/sessions` | Create a conversation |
+| `GET` | `/api/v1/chat/sessions` | List your conversations |
+| `GET` | `/api/v1/chat/sessions/{session_id}` | Conversation with messages |
+| `DELETE` | `/api/v1/chat/sessions/{session_id}` | Delete a conversation |
+| `POST` | `/api/v1/chat/sessions/{session_id}/messages` | Send a message |
 | `POST` | `/api/v1/llm/generate` | Send a prompt to the LLM |
 
 ### Health
@@ -503,7 +514,7 @@ An empty `context` means nothing was found or nothing fitted the budget.
 
 | Status | Meaning |
 |---|---|
-| `404` | Unknown document, or one you do not own |
+| `404` | Unknown document or conversation, or one you do not own |
 | `422` | Invalid request |
 | `502` | Embedding, reranking or LLM provider failed |
 | `503` | Missing provider key, or database failure |
@@ -577,6 +588,71 @@ gives the model no tools, which limits what a successful injection can do.
 
 Retrieved passages and the question are sent to Groq.
 
+### Conversations
+
+Apply the migration first: `uv run alembic upgrade head`.
+
+```bash
+BASE=http://127.0.0.1:8000/api/v1/chat/sessions
+curl -X POST $BASE -H "Content-Type: application/json" -d '{}'          # returns "id"
+curl -X POST $BASE/$ID/messages -H "Content-Type: application/json" \
+  -d '{"query": "What is GuardForge?"}'
+curl -X POST $BASE/$ID/messages -H "Content-Type: application/json" \
+  -d '{"query": "How does it protect documents?"}'
+curl "$BASE?limit=50&offset=0"
+curl $BASE/$ID
+curl -X DELETE $BASE/$ID                                                # 204
+```
+
+Creating a conversation (`201`) takes an optional `title`:
+
+<!-- schema: ChatSessionRead -->
+```json
+{
+  "id": "9d3e7a10-5b2c-4f81-a6d4-1c8e0b5f2a47",
+  "title": "New conversation",
+  "created_at": "2027-01-01T10:00:00Z",
+  "updated_at": "2027-01-01T10:00:00Z"
+}
+```
+
+Reading one returns the same fields plus `messages` in order:
+
+<!-- schema: ChatSessionDetail -->
+```json
+{
+  "id": "9d3e7a10-5b2c-4f81-a6d4-1c8e0b5f2a47",
+  "title": "What is GuardForge?",
+  "created_at": "2027-01-01T10:00:00Z",
+  "updated_at": "2027-01-01T10:01:00Z",
+  "messages": [
+    {
+      "id": "1a6f4c92-7d3b-4e05-b8c1-9f2a6d0e3b74",
+      "role": "user",
+      "content": "What is GuardForge?",
+      "citations": null,
+      "status": null,
+      "created_at": "2027-01-01T10:01:00Z"
+    }
+  ]
+}
+```
+
+Sending a message takes the same fields as `/rag/ask`. It returns `session_id`,
+`user_message`, `assistant_message` and `rag` (the `/rag/ask` response, whose
+`query` is the standalone question that was searched).
+
+**How follow-ups work.** Recent messages are used only to rewrite the new message
+into a standalone question. The existing RAG pipeline then answers that question
+from your documents, so earlier answers are never used as evidence. Follow-ups cost
+one extra LLM call. Requests that act on the previous answer itself, such as "make
+that shorter", are not supported.
+
+Both messages are saved together after generation succeeds; failures store nothing.
+`409` means the conversation changed while answering, so send the message again.
+Stored citations are a snapshot taken when the answer was written. History is sent
+to Groq and stored unencrypted in PostgreSQL.
+
 ### LLM generation
 
 ```bash
@@ -627,9 +703,15 @@ documents. Free or trial keys have rate limits; see
 
 ## Database design
 
+Conversations are stored in `chat_sessions` (owned by a user) and `chat_messages`
+(ordered by `sequence`, with `citations` as JSONB). Deleting a session deletes its
+messages.
+
 ```mermaid
 erDiagram
     USERS ||--o{ DOCUMENTS : owns
+    USERS ||--o{ CHAT_SESSIONS : has
+    CHAT_SESSIONS ||--o{ CHAT_MESSAGES : contains
     DOCUMENTS ||--o{ DOCUMENT_VERSIONS : has
     DOCUMENT_VERSIONS ||--o{ DOCUMENT_CHUNKS : "split into"
     DOCUMENT_CHUNKS ||--o{ CHUNK_EMBEDDINGS : "embedded as"
@@ -747,10 +829,11 @@ Implemented:
 - [x] Cross-encoder reranking
 - [x] Token-budgeted context assembly
 - [x] Grounded answers with source citations
+- [x] Persistent conversations
 
 **Planned**
 
-- [ ] Query rewriting
+- [ ] Advanced query rewriting and decomposition
 - [ ] Agentic retrieval workflows
 - [ ] Retrieval and answer evaluation
 - [ ] Observability and monitoring

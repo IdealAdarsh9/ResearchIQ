@@ -57,5 +57,17 @@ class LLMTimeoutError(LLMProviderError):
     pass
 
 
+class ChatSessionNotFoundError(Exception):
+    pass
+
+
+class ChatConflictError(Exception):
+    pass
+
+
+class ChatStorageError(Exception):
+    pass
+
+
 class ExtractionError(Exception):
     """The message is safe to show to the document's owner."""

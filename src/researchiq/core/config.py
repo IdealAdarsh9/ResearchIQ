@@ -57,6 +57,10 @@ class Settings(BaseSettings):
     context_tokenizer: str = "cl100k_base"
     context_ordering_strategy: Literal["relevance", "document"] = "relevance"
 
+    # Conversation history used to understand follow-up questions.
+    chat_history_max_messages: int = Field(default=6, ge=0, le=50)
+    chat_history_max_tokens: int = Field(default=1500, ge=100, le=8000)
+
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
     max_pdf_pages: int = 500

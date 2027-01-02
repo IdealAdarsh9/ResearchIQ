@@ -9,6 +9,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from researchiq.database.base import Base
 
 if TYPE_CHECKING:
+    from researchiq.models.chat import ChatSession
     from researchiq.models.document import Document
 
 
@@ -42,4 +43,9 @@ class User(Base):
     documents: Mapped[list["Document"]] = relationship(
         back_populates="owner",
         cascade="all, delete-orphan",
+    )
+    chat_sessions: Mapped[list["ChatSession"]] = relationship(
+        back_populates="user",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )
