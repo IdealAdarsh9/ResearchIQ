@@ -112,7 +112,8 @@ def assemble_context(
 
     selected: list[RerankedSearchResult] = []
     omitted = OmittedChunks()
-    for chunk in sorted(candidates, key=lambda c: -c.rerank_score):
+    # A stable sort: candidates without a rerank score keep their retrieval order.
+    for chunk in sorted(candidates, key=lambda c: -(c.rerank_score or 0.0)):
         if len(selected) == max_chunks:
             break
         if not chunk.content.strip():

@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from weakref import WeakValueDictionary
@@ -145,6 +145,21 @@ async def _load_history(
     return [Turn(r.role, r.content) for r in reversed(rows)], last
 
 
+async def run_turn(
+    db: AsyncSession,
+    owner_id: uuid.UUID,
+    session_id: uuid.UUID,
+    question: str,
+    produce: Callable[[list[Turn]], Awaitable[RAGResponse]],
+) -> ChatTurnResponse:
+    """Answer from the history and store both sides together, or store nothing."""
+    lock = _locks.setdefault(session_id, asyncio.Lock())
+    async with lock:
+        history, last = await _load_history(db, owner_id, session_id)
+        answer = await produce(history)
+        return await _save_turn(db, owner_id, session_id, last, question, answer)
+
+
 async def send_message(
     db: AsyncSession,
     owner_id: uuid.UUID,
@@ -154,12 +169,11 @@ async def send_message(
     reranker: RerankerProvider,
     llm: GroqLLMService,
 ) -> ChatTurnResponse:
-    """Answer a message and store both sides together, or store nothing."""
-    lock = _locks.setdefault(session_id, asyncio.Lock())
-    async with lock:
-        history, last = await _load_history(db, owner_id, session_id)
+    """A conversational turn using the standard RAG pipeline."""
+
+    async def produce(history: list[Turn]) -> RAGResponse:
         query = await standalone_query(history, request.query, llm)
-        answer = await rag_service.answer_question(
+        return await rag_service.answer_question(
             db,
             owner_id,
             query,
@@ -172,7 +186,8 @@ async def send_message(
             max_tokens=request.max_context_tokens,
             ordering=request.ordering,
         )
-        return await _save_turn(db, owner_id, session_id, last, request.query, answer)
+
+    return await run_turn(db, owner_id, session_id, request.query, produce)
 
 
 async def _save_turn(

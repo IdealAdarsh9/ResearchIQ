@@ -42,6 +42,7 @@ and answers questions from the retrieved passages, citing pages.
 - Async FastAPI application with async SQLAlchemy.
 - Grounded question answering with Groq, with checked source citations.
 - Persistent conversations with follow-up question rewriting.
+- Query analysis and rule-based retrieval planning.
 - A basic Groq text-generation endpoint (no retrieval).
 
 ## Architecture
@@ -72,6 +73,7 @@ flowchart TD
         Passages --> Context[Context assembly]
         Context --> Answer[Grounded answer]
         History[(Chat history)] --> Rewrite[Follow-up rewrite]
+        Rewrite --> Analyse[Query analysis] --> Plan[Retrieval planner]
         Rewrite --> Semantic
         Rewrite --> Keyword
     end
@@ -202,6 +204,10 @@ Set these in `.env`. Never commit that file.
 | `RAG_MAX_ANSWER_TOKENS` | Answer limit, including reasoning (256–32000) | `2048` | No |
 | `CHAT_HISTORY_MAX_MESSAGES` | Recent messages used for follow-ups (0–50) | `6` | No |
 | `CHAT_HISTORY_MAX_TOKENS` | Token budget for that history (100–8000) | `1500` | No |
+| `AGENTIC_DEFAULT_STRATEGY` | Plan used when analysis fails: `hybrid` or `semantic` | `hybrid` | No |
+| `AGENTIC_MAX_CANDIDATES` | Most candidates a plan retrieves (10–50) | `40` | No |
+| `AGENTIC_DEFAULT_CONTEXT_TOKENS` | Planned context budget, capped by `CONTEXT_MAX_TOKENS` | `4000` | No |
+| `QUERY_ANALYSIS_TIMEOUT_SECONDS` | Time allowed for analysis (up to 60) | `10` | No |
 | `STORAGE_DIR` | Upload directory | `<project>/storage/documents` | No |
 | `MAX_UPLOAD_BYTES` | Upload size limit | `10485760` (10 MiB) | No |
 | `MAX_PDF_PAGES` | PDF page limit | `500` | No |
@@ -238,6 +244,7 @@ Tests also read `TEST_DATABASE_URL`. By default they use the database name from
 | `GET` | `/api/v1/chat/sessions/{session_id}` | Conversation with messages |
 | `DELETE` | `/api/v1/chat/sessions/{session_id}` | Delete a conversation |
 | `POST` | `/api/v1/chat/sessions/{session_id}/messages` | Send a message |
+| `POST` | `/api/v1/rag/agentic/ask` | Analyse, plan, retrieve, answer |
 | `POST` | `/api/v1/llm/generate` | Send a prompt to the LLM |
 
 ### Health
@@ -653,6 +660,65 @@ Both messages are saved together after generation succeeds; failures store nothi
 Stored citations are a snapshot taken when the answer was written. History is sent
 to Groq and stored unencrypted in PostgreSQL.
 
+### Agentic question answering
+
+One LLM call describes the question, then fixed rules choose how to retrieve. It is
+not an agent loop: one plan, one retrieval, one answer.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/rag/agentic/ask \
+  -H "Content-Type: application/json" \
+  -d '{"query": "How does GuardForge sign documents?"}'
+```
+
+`document_id` and `session_id` are optional. With a `session_id`, follow-ups are
+understood from history and the turn is saved to that conversation.
+
+The response contains the `/rag/ask` fields (`query` is your original question) plus:
+
+<!-- fragment -->
+```json
+{
+  "retrieval_query": "How does GuardForge sign documents?",
+  "analysis": {
+    "intent": "procedural",
+    "complexity": "simple",
+    "topics": ["document signing"],
+    "entities": ["GuardForge"],
+    "keywords": ["sign"],
+    "semantic_useful": true,
+    "exact_match_important": true,
+    "multiple_requirements": false,
+    "is_follow_up": false
+  },
+  "plan": {
+    "strategy": "hybrid",
+    "top_k": 4,
+    "candidate_k": 15,
+    "use_reranking": true,
+    "max_context_tokens": 3000,
+    "document_id": null
+  },
+  "executed": {"strategy": "hybrid", "reranked": true, "fallbacks": []},
+  "session_id": null
+}
+```
+
+| Question | Strategy | `top_k` / candidates | Rerank |
+|---|---|---|---|
+| Simple, conceptual | semantic | 4 / 15 | No |
+| Depends on exact names, codes or phrases | hybrid | by complexity | Yes |
+| Moderate | by wording | 6 / 25 | Yes |
+| Complex, comparison or multi-part | by wording | 10 / 40 | Yes |
+
+The planner contains no LLM, so a model cannot set limits, choose documents or
+select an unknown strategy. Fallbacks are listed in `executed.fallbacks`:
+`analysis_unavailable`, `invalid_plan`, `reranker_not_configured`,
+`reranking_failed`. Cohere is optional here. When reranking or RRF did not run, the
+matching score in `sources` is `null`.
+
+Each request makes up to three LLM calls (follow-up rewrite, analysis, answer).
+
 ### LLM generation
 
 ```bash
@@ -830,11 +896,12 @@ Implemented:
 - [x] Token-budgeted context assembly
 - [x] Grounded answers with source citations
 - [x] Persistent conversations
+- [x] Query analysis and retrieval planning
 
 **Planned**
 
 - [ ] Advanced query rewriting and decomposition
-- [ ] Agentic retrieval workflows
+- [ ] Agentic workflows with relevance grading and retries
 - [ ] Retrieval and answer evaluation
 - [ ] Observability and monitoring
 - [ ] Authentication and production deployment

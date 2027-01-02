@@ -1,12 +1,14 @@
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Annotated
 
 from fastapi import APIRouter, Depends
 
 from researchiq.api.deps import CurrentUser, DbSession
 from researchiq.core.config import settings
+from researchiq.schemas.agentic import AgenticRequest, AgenticResponse
 from researchiq.schemas.rag import RAGRequest, RAGResponse
-from researchiq.services import rag_service
+from researchiq.services import agentic_rag_service, rag_service
 from researchiq.services.embedding_provider import (
     EmbeddingProvider,
     get_embedding_provider,
@@ -32,6 +34,30 @@ async def get_llm_service() -> AsyncIterator[GroqLLMService]:
         yield service
     finally:
         await service.client.close()
+
+
+async def get_optional_reranker() -> AsyncIterator[RerankerProvider | None]:
+    """The reranker if configured; agentic plans work without one."""
+    key = settings.reranker_api_key
+    if settings.reranker_provider != "cohere" or not (key and key.get_secret_value()):
+        yield None
+        return
+    async with asynccontextmanager(get_reranker_provider)() as provider:
+        yield provider
+
+
+@router.post("/agentic/ask", response_model=AgenticResponse)
+async def agentic_ask(
+    request: AgenticRequest,
+    db: DbSession,
+    user: CurrentUser,
+    llm: Annotated[GroqLLMService, Depends(get_llm_service)],
+    provider: Annotated[EmbeddingProvider, Depends(get_embedding_provider)],
+    reranker: Annotated[RerankerProvider | None, Depends(get_optional_reranker)],
+):
+    user_id = user.id
+    await db.commit()  # hold no connection during provider calls
+    return await agentic_rag_service.ask(db, user_id, request, provider, reranker, llm)
 
 
 @router.post("/ask", response_model=RAGResponse)

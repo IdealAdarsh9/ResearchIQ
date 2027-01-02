@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     chat_history_max_messages: int = Field(default=6, ge=0, le=50)
     chat_history_max_tokens: int = Field(default=1500, ge=100, le=8000)
 
+    # Agentic retrieval planning. Plans never exceed the limits above.
+    agentic_default_strategy: Literal["hybrid", "semantic"] = "hybrid"
+    agentic_max_candidates: int = Field(default=40, ge=10, le=50)
+    agentic_default_context_tokens: int = Field(default=4000, ge=100, le=32_000)
+    query_analysis_timeout_seconds: float = Field(default=10, gt=0, le=60)
+
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
     max_pdf_pages: int = 500

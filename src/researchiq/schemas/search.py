@@ -112,8 +112,9 @@ class ContextSource(BaseModel):
     page_number: int | None
     page_end: int | None
     chunk_index: int
-    rerank_score: float
-    rrf_score: float
+    # Null when the step that produces a score was not run (agentic plans).
+    rerank_score: float | None
+    rrf_score: float | None
     semantic_rank: int | None
     keyword_rank: int | None
 
