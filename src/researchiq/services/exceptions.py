@@ -69,5 +69,9 @@ class ChatStorageError(Exception):
     pass
 
 
+class EvaluationError(Exception):
+    """The evidence could not be judged, so no answer may be generated."""
+
+
 class ExtractionError(Exception):
     """The message is safe to show to the document's owner."""

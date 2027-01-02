@@ -112,6 +112,11 @@ def _response(
     )
 
 
+def insufficient_evidence(context: AssembledContext, model: str) -> RAGResponse:
+    """The standard response when evidence was found but is not enough."""
+    return _response(context, model, INSUFFICIENT_ANSWER, "insufficient_context")
+
+
 async def generate_answer(
     context: AssembledContext, llm: GroqLLMService
 ) -> RAGResponse:

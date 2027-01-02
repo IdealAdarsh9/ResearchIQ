@@ -18,6 +18,7 @@ STATUS_CODES: dict[type[Exception], int] = {
     exceptions.LLMProviderError: 502,
     exceptions.LLMConfigurationError: 503,
     exceptions.LLMTimeoutError: 504,
+    exceptions.EvaluationError: 502,
     exceptions.ChatSessionNotFoundError: 404,
     exceptions.ChatConflictError: 409,
     exceptions.ChatStorageError: 503,

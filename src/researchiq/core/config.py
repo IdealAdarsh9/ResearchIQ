@@ -67,6 +67,13 @@ class Settings(BaseSettings):
     agentic_default_context_tokens: int = Field(default=4000, ge=100, le=32_000)
     query_analysis_timeout_seconds: float = Field(default=10, gt=0, le=60)
 
+    # Evidence evaluation and self-correction. Retry candidates are capped by
+    # agentic_max_candidates.
+    max_retrieval_retries: int = Field(default=1, ge=0, le=2)
+    evaluation_timeout_seconds: float = Field(default=20, gt=0, le=60)
+    min_relevance_score: float = Field(default=0.6, ge=0, le=1)
+    min_coverage_score: float = Field(default=0.7, ge=0, le=1)
+
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
     max_pdf_pages: int = 500

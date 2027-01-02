@@ -43,6 +43,7 @@ and answers questions from the retrieved passages, citing pages.
 - Grounded question answering with Groq, with checked source citations.
 - Persistent conversations with follow-up question rewriting.
 - Query analysis and rule-based retrieval planning.
+- Evidence evaluation with a bounded retrieval retry.
 - A basic Groq text-generation endpoint (no retrieval).
 
 ## Architecture
@@ -74,6 +75,9 @@ flowchart TD
         Context --> Answer[Grounded answer]
         History[(Chat history)] --> Rewrite[Follow-up rewrite]
         Rewrite --> Analyse[Query analysis] --> Plan[Retrieval planner]
+        Context --> Evaluate[Evidence evaluation]
+        Evaluate -->|insufficient, once| Plan
+        Evaluate -->|sufficient| Answer
         Rewrite --> Semantic
         Rewrite --> Keyword
     end
@@ -208,6 +212,10 @@ Set these in `.env`. Never commit that file.
 | `AGENTIC_MAX_CANDIDATES` | Most candidates a plan retrieves (10–50) | `40` | No |
 | `AGENTIC_DEFAULT_CONTEXT_TOKENS` | Planned context budget, capped by `CONTEXT_MAX_TOKENS` | `4000` | No |
 | `QUERY_ANALYSIS_TIMEOUT_SECONDS` | Time allowed for analysis (up to 60) | `10` | No |
+| `MAX_RETRIEVAL_RETRIES` | Extra retrieval attempts (0–2) | `1` | No |
+| `EVALUATION_TIMEOUT_SECONDS` | Time allowed per evaluation (up to 60) | `20` | No |
+| `MIN_RELEVANCE_SCORE` | Relevance needed to answer (0–1) | `0.6` | No |
+| `MIN_COVERAGE_SCORE` | Coverage needed to answer (0–1) | `0.7` | No |
 | `STORAGE_DIR` | Upload directory | `<project>/storage/documents` | No |
 | `MAX_UPLOAD_BYTES` | Upload size limit | `10485760` (10 MiB) | No |
 | `MAX_PDF_PAGES` | PDF page limit | `500` | No |
@@ -245,6 +253,7 @@ Tests also read `TEST_DATABASE_URL`. By default they use the database name from
 | `DELETE` | `/api/v1/chat/sessions/{session_id}` | Delete a conversation |
 | `POST` | `/api/v1/chat/sessions/{session_id}/messages` | Send a message |
 | `POST` | `/api/v1/rag/agentic/ask` | Analyse, plan, retrieve, answer |
+| `POST` | `/api/v1/rag/agentic/evaluate` | Judge retrieved evidence without answering |
 | `POST` | `/api/v1/llm/generate` | Send a prompt to the LLM |
 
 ### Health
@@ -662,8 +671,8 @@ to Groq and stored unencrypted in PostgreSQL.
 
 ### Agentic question answering
 
-One LLM call describes the question, then fixed rules choose how to retrieve. It is
-not an agent loop: one plan, one retrieval, one answer.
+One LLM call describes the question, then fixed rules choose how to retrieve. The
+evidence is judged before answering, with at most one retry by default.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/api/v1/rag/agentic/ask \
@@ -717,7 +726,59 @@ select an unknown strategy. Fallbacks are listed in `executed.fallbacks`:
 `reranking_failed`. Cohere is optional here. When reranking or RRF did not run, the
 matching score in `sources` is `null`.
 
-Each request makes up to three LLM calls (follow-up rewrite, analysis, answer).
+### Evidence evaluation and self-correction
+
+Before answering, Groq scores the passages for relevance and coverage and lists
+what is missing. The server answers only if both scores reach their thresholds, the
+model judges the evidence sufficient and it names at least one real source.
+
+If not, and a retry could help, the search runs again with an improved query, wider
+limits and, for semantic plans, hybrid retrieval. Useful passages from the first
+attempt are kept, ownership and `document_id` never change, and every attempt is
+judged against your question, not the rewritten query.
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/v1/rag/agentic/evaluate \
+  -H "Content-Type: application/json" \
+  -d '{"query": "How does GuardForge rotate keys?"}'
+```
+
+This returns `verdict` (`sufficient`, `insufficient` or `no_results`) with sources
+and no answer. It accepts `query` and an optional `document_id`. Both agentic
+endpoints include:
+
+<!-- fragment -->
+```json
+{
+  "evaluation": {
+    "relevance": 0.9,
+    "coverage": 0.4,
+    "sufficient": false,
+    "missing_information": ["key rotation"],
+    "supporting_source_ids": [1],
+    "retry_likely_to_help": true,
+    "improved_query": "GuardForge key rotation",
+    "issues": ["low_coverage", "evaluator_insufficient"]
+  },
+  "initial_strategy": "hybrid",
+  "final_strategy": "hybrid",
+  "retry_performed": true,
+  "retry_reason": "low_coverage",
+  "retrieval_attempts": 2
+}
+```
+
+`evaluation` describes the attempt whose passages are returned. It is `null` when
+there was nothing to judge; an empty search is not retried. If the first evaluation
+fails or is invalid, the request returns `502` and no answer. If only the retry
+fails, the result is `insufficient_context` with `retry_failed` in
+`executed.fallbacks`.
+
+The scores are a model's judgement, not a measurement, and text in a document could
+try to influence them. Citation checks still apply to the answer.
+
+With default settings a request makes at most five LLM calls: follow-up rewrite,
+analysis, two evaluations and one answer.
 
 ### LLM generation
 
@@ -901,7 +962,8 @@ Implemented:
 **Planned**
 
 - [ ] Advanced query rewriting and decomposition
-- [ ] Agentic workflows with relevance grading and retries
+- [x] Evidence evaluation with a bounded retry
+- [ ] Graph-based agent workflows
 - [ ] Retrieval and answer evaluation
 - [ ] Observability and monitoring
 - [ ] Authentication and production deployment

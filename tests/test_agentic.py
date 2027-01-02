@@ -23,9 +23,22 @@ from researchiq.services.query_analysis_service import (
     ANALYSIS_PROMPT,
     analyze_query,
 )
+from researchiq.services.retrieval_evaluation_service import EVALUATION_PROMPT
 from researchiq.services.retrieval_planner_service import plan_retrieval
 
 pytestmark = pytest.mark.anyio
+
+SUFFICIENT = json.dumps(
+    {
+        "relevance": 0.9,
+        "coverage": 0.9,
+        "sufficient": True,
+        "missing_information": [],
+        "supporting_source_ids": [1],
+        "retry_likely_to_help": False,
+        "improved_query": None,
+    }
+)
 
 URL = "/api/v1/rag/agentic/ask"
 
@@ -66,6 +79,9 @@ class FakeLLM:
             if self.analysis_error:
                 raise self.analysis_error
             return Completion(self.analysis, False)
+        if system_prompt == EVALUATION_PROMPT:
+            self.calls.append(("evaluation", prompt))
+            return Completion(SUFFICIENT, False)
         self.calls.append(("answer", prompt))
         return Completion(self.answer, False)
 
@@ -174,7 +190,11 @@ async def test_hybrid_execution_and_response(client, db, providers):
     assert body["sources"][0]["rrf_score"] > 0
     assert body["citations"][0]["chunk_id"] == body["sources"][0]["chunk_id"]
     assert body["context_tokens"] > 0
-    assert [kind for kind, _ in providers[1].calls] == ["analysis", "answer"]
+    assert [kind for kind, _ in providers[1].calls] == [
+        "analysis",
+        "evaluation",
+        "answer",
+    ]
 
 
 async def test_semantic_execution_has_no_invented_scores(client, db, providers):
@@ -256,8 +276,8 @@ async def test_follow_up_in_a_session(client, db, providers):
     assert body["analysis"]["is_follow_up"] is True
     assert embedding.queries[-1] == "alpha standalone"
     kinds = [kind for kind, _ in llm.calls]
-    assert kinds == ["rewrite", "analysis", "answer"]
-    analysis_prompt, answer_prompt = llm.calls[1][1], llm.calls[2][1]
+    assert kinds == ["rewrite", "analysis", "evaluation", "answer"]
+    analysis_prompt, answer_prompt = llm.calls[1][1], llm.calls[3][1]
     assert "alpha standalone" in analysis_prompt
     assert "Signed" not in analysis_prompt
     assert "Question: how does it work?\n(Standalone meaning:" in answer_prompt
