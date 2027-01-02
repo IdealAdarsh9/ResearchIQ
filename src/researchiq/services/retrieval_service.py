@@ -10,6 +10,7 @@ from sqlalchemy import Row, Select, select, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from researchiq.core.observability import observe
 from researchiq.models import ChunkEmbedding, Document, DocumentChunk, DocumentVersion
 from researchiq.schemas.search import SearchResult
 from researchiq.services import documents
@@ -59,25 +60,28 @@ async def semantic_search(
     not flush pending objects. A caller that has one open keeps its connection
     during the embedding call, so end it first where possible.
     """
-    if not query.strip():
-        raise ValueError("Query must not be empty.")
+    with observe("retrieval.semantic", as_type="retriever", candidate_k=top_k) as span:
+        if not query.strip():
+            raise ValueError("Query must not be empty.")
 
-    try:
-        # Check access before paying for an embedding.
-        if document_id is not None:
+        try:
+            # Check access before paying for an embedding.
+            if document_id is not None:
+                async with read_scope(db):
+                    await documents.get_document(db, owner_id, document_id)
+
+            vector = await provider.embed_query(query.strip())
+
             async with read_scope(db):
-                await documents.get_document(db, owner_id, document_id)
-
-        vector = await provider.embed_query(query.strip())
-
-        async with read_scope(db):
-            return await _nearest_chunks(
-                db, owner_id, vector, provider, top_k, document_id
-            )
-    except SQLAlchemyError as error:
-        # The full error includes query parameters, so log only its type.
-        logger.error("Semantic search failed: %s", type(error).__name__)
-        raise RetrievalError("Search is temporarily unavailable.") from error
+                found = await _nearest_chunks(
+                    db, owner_id, vector, provider, top_k, document_id
+                )
+                span.update(retrieved_chunks=len(found))
+                return found
+        except SQLAlchemyError as error:
+            # The full error includes query parameters, so log only its type.
+            logger.error("Semantic search failed: %s", type(error).__name__)
+            raise RetrievalError("Search is temporarily unavailable.") from error
 
 
 async def _nearest_chunks(

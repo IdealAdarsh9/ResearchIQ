@@ -11,6 +11,7 @@ import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from researchiq.core.config import settings
+from researchiq.core.observability import observe
 from researchiq.schemas.rag import Citation, RAGResponse
 from researchiq.schemas.search import AssembledContext, ContextOrdering
 from researchiq.services import context_assembly_service
@@ -121,6 +122,23 @@ async def generate_answer(
     context: AssembledContext, llm: GroqLLMService
 ) -> RAGResponse:
     """Ask the model about an assembled context and validate what it returns."""
+    with observe(
+        "answer_generation",
+        context_chunks=context.total_chunks,
+        context_tokens=context.total_tokens,
+    ) as span:
+        result = await _generate_answer(context, llm)
+        span.update(
+            status=result.status,
+            citations=len(result.citations),
+            truncated=result.truncated,
+        )
+        return result
+
+
+async def _generate_answer(
+    context: AssembledContext, llm: GroqLLMService
+) -> RAGResponse:
     if not context.sources:
         too_large = context.omitted.over_budget > 0
         return _response(

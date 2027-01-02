@@ -8,6 +8,7 @@ from sqlalchemy import Integer, Row, cast, func, literal_column
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from researchiq.core.observability import observe
 from researchiq.models import DocumentChunk
 from researchiq.services.exceptions import RetrievalError
 from researchiq.services.retrieval_service import read_scope, select_current_chunks
@@ -77,7 +78,10 @@ async def keyword_search(
     )
     try:
         async with read_scope(db):
-            return list((await db.execute(statement)).all())
+            with observe("retrieval.keyword", as_type="retriever") as span:
+                rows = list((await db.execute(statement)).all())
+                span.update(retrieved_chunks=len(rows), candidate_k=top_k)
+            return rows
     except SQLAlchemyError as error:
         logger.error("Keyword search failed: %s", type(error).__name__)
         raise RetrievalError("Search is temporarily unavailable.") from error

@@ -13,6 +13,7 @@ from google import genai
 from google.genai import errors, types
 
 from researchiq.core.config import settings
+from researchiq.core.observability import observe
 from researchiq.services.exceptions import (
     EmbeddingConfigurationError,
     EmbeddingProviderError,
@@ -98,6 +99,12 @@ class GeminiEmbeddingProvider:
     async def _embed(self, texts: list[str]) -> list[list[float]]:
         # gemini-embedding-2 takes the task as a text prefix. Each text needs its
         # own Content object, otherwise the inputs are merged into one vector.
+        with observe(
+            "embedding", as_type="embedding", model=self.model, inputs=len(texts)
+        ):
+            return await self._request(texts)
+
+    async def _request(self, texts: list[str]) -> list[list[float]]:
         contents = [
             types.Content(parts=[types.Part.from_text(text=text)]) for text in texts
         ]

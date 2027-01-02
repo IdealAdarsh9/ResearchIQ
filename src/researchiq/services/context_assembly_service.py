@@ -15,6 +15,7 @@ import tiktoken
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from researchiq.core.config import settings
+from researchiq.core.observability import observe
 from researchiq.schemas.search import (
     AssembledContext,
     ContextOrdering,
@@ -104,44 +105,53 @@ def assemble_context(
     A passage that does not fit is skipped, never cut, and smaller lower-ranked
     passages may still be included.
     """
-    max_tokens = settings.context_max_tokens if max_tokens is None else max_tokens
-    max_chunks = settings.context_max_chunks if max_chunks is None else max_chunks
-    ordering = ordering or settings.context_ordering_strategy
-    if max_tokens < 1 or max_chunks < 1:
-        raise ValueError("max_tokens and max_chunks must be positive.")
+    with observe("context_assembly", candidates=len(candidates)) as span:
+        max_tokens = settings.context_max_tokens if max_tokens is None else max_tokens
+        max_chunks = settings.context_max_chunks if max_chunks is None else max_chunks
+        ordering = ordering or settings.context_ordering_strategy
+        if max_tokens < 1 or max_chunks < 1:
+            raise ValueError("max_tokens and max_chunks must be positive.")
 
-    selected: list[RerankedSearchResult] = []
-    omitted = OmittedChunks()
-    # A stable sort: candidates without a rerank score keep their retrieval order.
-    for chunk in sorted(candidates, key=lambda c: -(c.rerank_score or 0.0)):
-        if len(selected) == max_chunks:
-            break
-        if not chunk.content.strip():
-            continue
-        if _is_duplicate(chunk, selected):
-            omitted.duplicates += 1
-            continue
-        # Count the exact final text: labels, delimiters and order included.
-        if count_tokens(_render(_order([*selected, chunk], ordering))) > max_tokens:
-            omitted.over_budget += 1
-            continue
-        selected.append(chunk)
+        selected: list[RerankedSearchResult] = []
+        omitted = OmittedChunks()
+        # A stable sort: candidates without a rerank score keep their retrieval order.
+        for chunk in sorted(candidates, key=lambda c: -(c.rerank_score or 0.0)):
+            if len(selected) == max_chunks:
+                break
+            if not chunk.content.strip():
+                continue
+            if _is_duplicate(chunk, selected):
+                omitted.duplicates += 1
+                continue
+            # Count the exact final text: labels, delimiters and order included.
+            if count_tokens(_render(_order([*selected, chunk], ordering))) > max_tokens:
+                omitted.over_budget += 1
+                continue
+            selected.append(chunk)
 
-    ordered = _order(selected, ordering)
-    context = _render(ordered)
-    return AssembledContext(
-        query=query,
-        context=context,
-        sources=[
-            ContextSource(source_id=i, **c.model_dump(exclude={"content"}))
-            for i, c in enumerate(ordered, start=1)
-        ],
-        total_chunks=len(ordered),
-        total_tokens=count_tokens(context),
-        max_tokens=max_tokens,
-        ordering=ordering,
-        omitted=omitted,
-    )
+        ordered = _order(selected, ordering)
+        context = _render(ordered)
+        result = AssembledContext(
+            query=query,
+            context=context,
+            sources=[
+                ContextSource(source_id=i, **c.model_dump(exclude={"content"}))
+                for i, c in enumerate(ordered, start=1)
+            ],
+            total_chunks=len(ordered),
+            total_tokens=count_tokens(context),
+            max_tokens=max_tokens,
+            ordering=ordering,
+            omitted=omitted,
+        )
+        span.update(
+            context_chunks=result.total_chunks,
+            context_tokens=result.total_tokens,
+            max_context_tokens=max_tokens,
+            omitted_duplicates=omitted.duplicates,
+            omitted_over_budget=omitted.over_budget,
+        )
+        return result
 
 
 async def build_context(

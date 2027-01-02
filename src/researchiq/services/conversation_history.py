@@ -10,6 +10,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from researchiq.core.config import settings
+from researchiq.core.observability import current_span, observe
 from researchiq.services.context_assembly_service import count_tokens
 from researchiq.services.llm_service import GroqLLMService
 
@@ -64,10 +65,18 @@ def select_history(turns: Sequence[Turn]) -> list[str]:
 async def standalone_query(
     history: Sequence[Turn], question: str, llm: GroqLLMService
 ) -> str:
+    if not select_history(history):
+        return question
+    with observe("query_rewrite"):
+        return await _rewrite(history, question, llm)
+
+
+async def _rewrite(history: Sequence[Turn], question: str, llm: GroqLLMService) -> str:
     lines = select_history(history)
     if not lines:
         return question
 
+    current_span().update(history_messages=len(lines))
     joined = "\n".join(lines)
     completion = await llm.complete(
         f"<history>\n{joined}\n</history>\n\nLatest question: {question}",

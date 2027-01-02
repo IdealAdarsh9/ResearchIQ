@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from researchiq.core.config import settings
+from researchiq.core.observability import observe
 from researchiq.schemas.search import HybridSearchResult, RerankedSearchResult
 from researchiq.services import hybrid_search_service
 from researchiq.services.embedding_provider import EmbeddingProvider
@@ -48,23 +49,27 @@ async def rerank(
     top_k: int,
 ) -> list[RerankedSearchResult]:
     """Return the top_k candidates, most relevant first."""
-    chosen, documents = _select(candidates)
-    if not chosen:
-        return []
+    with observe(
+        "reranking", candidates=len(candidates), model=getattr(provider, "model", None)
+    ) as span:
+        chosen, documents = _select(candidates)
+        if not chosen:
+            return []
 
-    scores = await provider.rerank(query, documents)
-    # Every document must be scored exactly once.
-    if sorted(s.index for s in scores) != list(range(len(chosen))) or not all(
-        math.isfinite(s.score) for s in scores
-    ):
-        raise RerankerProviderError("Reranking provider returned invalid data.")
+        scores = await provider.rerank(query, documents)
+        # Every document must be scored exactly once.
+        if sorted(s.index for s in scores) != list(range(len(chosen))) or not all(
+            math.isfinite(s.score) for s in scores
+        ):
+            raise RerankerProviderError("Reranking provider returned invalid data.")
 
-    # Ties keep the hybrid order.
-    ordered = sorted(scores, key=lambda s: (-s.score, s.index))
-    return [
-        RerankedSearchResult(**chosen[s.index].model_dump(), rerank_score=s.score)
-        for s in ordered[:top_k]
-    ]
+        span.update(scored_chunks=len(scores))
+        # Ties keep the hybrid order.
+        ordered = sorted(scores, key=lambda s: (-s.score, s.index))
+        return [
+            RerankedSearchResult(**chosen[s.index].model_dump(), rerank_score=s.score)
+            for s in ordered[:top_k]
+        ]
 
 
 async def reranked_search(

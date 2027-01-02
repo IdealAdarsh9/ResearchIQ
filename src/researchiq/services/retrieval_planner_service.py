@@ -10,6 +10,7 @@ import uuid
 from pydantic import ValidationError
 
 from researchiq.core.config import settings
+from researchiq.core.observability import current_span, observe
 from researchiq.schemas.agentic import QueryAnalysis, RetrievalPlan, Strategy
 
 logger = logging.getLogger(__name__)
@@ -66,19 +67,28 @@ def plan_retrieval(
 
     document_id comes only from the caller's request.
     """
-    fallbacks: list[str] = []
-    default = (settings.agentic_default_strategy, "moderate", True)
-    if analysis is None:
-        fallbacks.append("analysis_unavailable")
-    try:
-        strategy, size, rerank = _choose(analysis) if analysis else default
-        plan = _make_plan(strategy, size, rerank, document_id)
-    except (ValidationError, KeyError, ValueError) as error:
-        logger.warning("Invalid retrieval plan: %s", type(error).__name__)
-        fallbacks.append("invalid_plan")
-        plan = _make_plan(default[0], default[1], default[2], document_id)
+    with observe("retrieval_planning"):
+        fallbacks: list[str] = []
+        default = (settings.agentic_default_strategy, "moderate", True)
+        if analysis is None:
+            fallbacks.append("analysis_unavailable")
+        try:
+            strategy, size, rerank = _choose(analysis) if analysis else default
+            plan = _make_plan(strategy, size, rerank, document_id)
+        except (ValidationError, KeyError, ValueError) as error:
+            logger.warning("Invalid retrieval plan: %s", type(error).__name__)
+            fallbacks.append("invalid_plan")
+            plan = _make_plan(default[0], default[1], default[2], document_id)
 
-    if plan.use_reranking and not reranker_available:
-        fallbacks.append("reranker_not_configured")
-        plan = plan.model_copy(update={"use_reranking": False})
-    return plan, fallbacks
+        if plan.use_reranking and not reranker_available:
+            fallbacks.append("reranker_not_configured")
+            plan = plan.model_copy(update={"use_reranking": False})
+        current_span().update(
+            strategy=plan.strategy,
+            top_k=plan.top_k,
+            candidate_k=plan.candidate_k,
+            use_reranking=plan.use_reranking,
+            max_context_tokens=plan.max_context_tokens,
+            fallbacks=fallbacks,
+        )
+        return plan, fallbacks

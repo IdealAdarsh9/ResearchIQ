@@ -6,6 +6,7 @@ from collections.abc import Hashable, Sequence
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from researchiq.core.config import settings
+from researchiq.core.observability import observe
 from researchiq.schemas.search import HybridSearchResult
 from researchiq.services import retrieval_service
 from researchiq.services.embedding_provider import EmbeddingProvider
@@ -44,29 +45,36 @@ async def hybrid_search(
     Transaction behaviour is that of semantic_search and keyword_search: a
     caller's transaction is never finished.
     """
-    candidates = max(top_k, settings.hybrid_candidates)
-    # Semantic first: it checks document access before paying for an embedding,
-    # and holds no transaction of its own while waiting for the provider.
-    semantic = await retrieval_service.semantic_search(
-        db, owner_id, query, provider, candidates, document_id
-    )
-    keyword = await keyword_search(db, owner_id, query, candidates, document_id)
-
-    sources = {r.chunk_id: r.model_dump(exclude={"similarity"}) for r in semantic}
-    for row in keyword:
-        sources.setdefault(row.id, chunk_fields(row))
-    semantic_ids = [r.chunk_id for r in semantic]
-    keyword_ids = [row.id for row in keyword]
-    semantic_ranks = {chunk: i for i, chunk in enumerate(semantic_ids, start=1)}
-    keyword_ranks = {chunk: i for i, chunk in enumerate(keyword_ids, start=1)}
-
-    fused = reciprocal_rank_fusion([semantic_ids, keyword_ids], settings.rrf_k)
-    return [
-        HybridSearchResult(
-            **sources[chunk_id],
-            rrf_score=score,
-            semantic_rank=semantic_ranks.get(chunk_id),
-            keyword_rank=keyword_ranks.get(chunk_id),
+    with observe("retrieval.hybrid", as_type="retriever", candidate_k=top_k) as span:
+        candidates = max(top_k, settings.hybrid_candidates)
+        # Semantic first: it checks document access before paying for an embedding,
+        # and holds no transaction of its own while waiting for the provider.
+        semantic = await retrieval_service.semantic_search(
+            db, owner_id, query, provider, candidates, document_id
         )
-        for chunk_id, score in fused[:top_k]
-    ]
+        keyword = await keyword_search(db, owner_id, query, candidates, document_id)
+
+        sources = {r.chunk_id: r.model_dump(exclude={"similarity"}) for r in semantic}
+        for row in keyword:
+            sources.setdefault(row.id, chunk_fields(row))
+        semantic_ids = [r.chunk_id for r in semantic]
+        keyword_ids = [row.id for row in keyword]
+        semantic_ranks = {chunk: i for i, chunk in enumerate(semantic_ids, start=1)}
+        keyword_ranks = {chunk: i for i, chunk in enumerate(keyword_ids, start=1)}
+
+        fused = reciprocal_rank_fusion([semantic_ids, keyword_ids], settings.rrf_k)
+        results = [
+            HybridSearchResult(
+                **sources[chunk_id],
+                rrf_score=score,
+                semantic_rank=semantic_ranks.get(chunk_id),
+                keyword_rank=keyword_ranks.get(chunk_id),
+            )
+            for chunk_id, score in fused[:top_k]
+        ]
+        span.update(
+            retrieved_chunks=len(results),
+            semantic_matches=len(semantic_ids),
+            keyword_matches=len(keyword_ids),
+        )
+        return results

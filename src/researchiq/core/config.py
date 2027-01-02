@@ -74,6 +74,14 @@ class Settings(BaseSettings):
     min_relevance_score: float = Field(default=0.6, ge=0, le=1)
     min_coverage_score: float = Field(default=0.7, ge=0, le=1)
 
+    # Tracing with Langfuse (optional). Only metadata is sent.
+    langfuse_enabled: bool = False
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_base_url: str = "https://cloud.langfuse.com"
+    langfuse_sample_rate: float = Field(default=1.0, ge=0, le=1)
+    langfuse_timeout_seconds: int = Field(default=5, ge=1, le=60)
+
     storage_dir: Path = PROJECT_ROOT / "storage" / "documents"
     max_upload_bytes: int = 10 * 1024 * 1024
     max_pdf_pages: int = 500

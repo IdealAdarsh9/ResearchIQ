@@ -6,6 +6,7 @@ import logging
 from pydantic import ValidationError
 
 from researchiq.core.config import settings
+from researchiq.core.observability import current_span, observe
 from researchiq.schemas.agentic import ModelAnalysis, QueryAnalysis
 from researchiq.services.exceptions import LLMProviderError
 from researchiq.services.llm_service import GroqLLMService
@@ -43,19 +44,28 @@ async def analyze_query(
     query: str, llm: GroqLLMService, *, is_follow_up: bool = False
 ) -> QueryAnalysis | None:
     """Return None if analysis fails, so that the planner uses safe defaults."""
-    data = query.replace("<", "‹")  # cannot close its own delimiter
-    try:
-        completion = await asyncio.wait_for(
-            llm.complete(
-                f"<question>\n{data}\n</question>",
-                system_prompt=ANALYSIS_PROMPT,
-                max_tokens=MAX_TOKENS,
-            ),
-            timeout=settings.query_analysis_timeout_seconds,
+    with observe("query_analysis"):
+        data = query.replace("<", "‹")  # cannot close its own delimiter
+        try:
+            completion = await asyncio.wait_for(
+                llm.complete(
+                    f"<question>\n{data}\n</question>",
+                    system_prompt=ANALYSIS_PROMPT,
+                    max_tokens=MAX_TOKENS,
+                ),
+                timeout=settings.query_analysis_timeout_seconds,
+            )
+            parsed = _parse(completion.text)
+        except (LLMProviderError, TimeoutError, ValidationError) as error:
+            # Validation errors quote the input, so log only the type.
+            logger.warning("Query analysis unavailable: %s", type(error).__name__)
+            current_span().set_level("WARNING", type(error).__name__)
+            return None
+        result = QueryAnalysis(**parsed.model_dump(), is_follow_up=is_follow_up)
+        current_span().update(
+            intent=result.intent,
+            complexity=result.complexity,
+            multiple_requirements=result.multiple_requirements,
+            is_follow_up=result.is_follow_up,
         )
-        parsed = _parse(completion.text)
-    except (LLMProviderError, TimeoutError, ValidationError) as error:
-        # Validation errors quote the input, so log only the type.
-        logger.warning("Query analysis unavailable: %s", type(error).__name__)
-        return None
-    return QueryAnalysis(**parsed.model_dump(), is_follow_up=is_follow_up)
+        return result

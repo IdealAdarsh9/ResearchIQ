@@ -44,6 +44,7 @@ and answers questions from the retrieved passages, citing pages.
 - Persistent conversations with follow-up question rewriting.
 - Query analysis and rule-based retrieval planning.
 - Evidence evaluation with a bounded retrieval retry.
+- Optional, metadata-only tracing with Langfuse.
 - A basic Groq text-generation endpoint (no retrieval).
 
 ## Architecture
@@ -216,6 +217,12 @@ Set these in `.env`. Never commit that file.
 | `EVALUATION_TIMEOUT_SECONDS` | Time allowed per evaluation (up to 60) | `20` | No |
 | `MIN_RELEVANCE_SCORE` | Relevance needed to answer (0–1) | `0.6` | No |
 | `MIN_COVERAGE_SCORE` | Coverage needed to answer (0–1) | `0.7` | No |
+| `LANGFUSE_ENABLED` | Turn tracing on | `false` | No |
+| `LANGFUSE_PUBLIC_KEY` | Project public key | none | When enabled |
+| `LANGFUSE_SECRET_KEY` | Project secret key | none | When enabled |
+| `LANGFUSE_BASE_URL` | Cloud region or your server | `https://cloud.langfuse.com` | No |
+| `LANGFUSE_SAMPLE_RATE` | Share of requests traced (0–1) | `1.0` | No |
+| `LANGFUSE_TIMEOUT_SECONDS` | Export timeout (1–60) | `5` | No |
 | `STORAGE_DIR` | Upload directory | `<project>/storage/documents` | No |
 | `MAX_UPLOAD_BYTES` | Upload size limit | `10485760` (10 MiB) | No |
 | `MAX_PDF_PAGES` | PDF page limit | `500` | No |
@@ -891,6 +898,63 @@ erDiagram
   and model. Search uses only the latest document version.
 - HNSW filters after scanning, so searches enable pgvector's iterative scan.
 
+## Observability
+
+Tracing is off by default. When enabled, each pipeline request (`POST` under
+`/rag`, `/search`, `/chat/.../messages`, `/llm`, and document `chunk`/`embed`)
+becomes one [Langfuse](https://langfuse.com/docs) trace.
+
+| Span | Main metadata |
+|---|---|
+| Request (root) | request ID, status, latency, failed stage, error type; for agentic requests also attempts, strategies, verdict, context size |
+| `query_rewrite`, `query_analysis`, `retrieval_planning` | intent, complexity, plan limits, fallbacks |
+| `retrieval.hybrid` / `semantic` / `keyword`, `embedding` | chunk counts, candidate limit, model |
+| `reranking`, `context_assembly` | candidates, chunks, context tokens |
+| `evidence_evaluation`, `self_correction_retry` | scores, issues, attempt, reason |
+| `answer_generation`, `llm.completion` | status, citations, model, token usage |
+
+**Privacy.** No questions, passages, answers, document names, user IDs, keys or
+exception messages are recorded. As a result you cannot replay a prompt in
+Langfuse. Response headers carry `X-Request-ID` (you may supply your own) and,
+when tracing, `X-Trace-ID`.
+
+**If Langfuse is unavailable**, requests continue normally; spans that cannot be
+sent are dropped.
+
+### Setup with Langfuse Cloud
+
+Create a project at <https://cloud.langfuse.com>, copy its keys into `.env`, set
+`LANGFUSE_ENABLED=true` (and `LANGFUSE_BASE_URL` for your region) and restart.
+
+### Local setup
+
+This needs a separate stack of seven containers; Langfuse recommends at least 4
+cores, 16 GiB memory and 100 GiB disk for a VM. The Python SDK used here requires
+server version 4.59.0 or later. Follow the
+[official Docker Compose guide](https://langfuse.com/self-hosting/deployment/docker-compose)
+in a directory **outside** this repository (it includes a script that generates
+secrets):
+
+```bash
+git clone https://github.com/langfuse/langfuse.git && cd langfuse
+# create .env with the guide's secrets script, then:
+docker compose up -d
+curl http://localhost:3000/api/public/health
+```
+
+Open <http://localhost:3000>, sign up, create a project and API keys, and set
+`LANGFUSE_BASE_URL=http://localhost:3000`. Langfuse has its own PostgreSQL; do not
+merge it with this project's Compose file.
+
+### Verify
+
+Send a request, then look up the returned trace ID in the Langfuse UI:
+
+```bash
+curl -i -X POST http://127.0.0.1:8000/api/v1/rag/agentic/ask \
+  -H "Content-Type: application/json" -d '{"query": "What is in my documents?"}'
+```
+
 ## Testing
 
 Tests use a separate database and never call Gemini, Groq or Cohere.
@@ -965,7 +1029,8 @@ Implemented:
 - [x] Evidence evaluation with a bounded retry
 - [ ] Graph-based agent workflows
 - [ ] Retrieval and answer evaluation
-- [ ] Observability and monitoring
+- [x] Tracing with Langfuse
+- [ ] Metrics, dashboards and alerting
 - [ ] Authentication and production deployment
 
 ### Further improvements

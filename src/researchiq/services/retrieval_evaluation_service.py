@@ -9,6 +9,7 @@ import logging
 from pydantic import ValidationError
 
 from researchiq.core.config import settings
+from researchiq.core.observability import observe
 from researchiq.schemas.agentic import Evaluation, ModelEvaluation
 from researchiq.schemas.search import AssembledContext
 from researchiq.services.exceptions import EvaluationError, LLMProviderError
@@ -63,30 +64,38 @@ async def evaluate_context(
     question: str, context: AssembledContext, llm: GroqLLMService
 ) -> Evaluation:
     """Raise EvaluationError if no valid judgement can be obtained."""
-    try:
-        completion = await asyncio.wait_for(
-            llm.complete(
-                f"Passages:\n\n{context.context}\n\nEnd of passages.\n\n"
-                f"Question: {question}",
-                system_prompt=EVALUATION_PROMPT,
-                max_tokens=MAX_TOKENS,
-            ),
-            timeout=settings.evaluation_timeout_seconds,
+    with observe("evidence_evaluation", as_type="evaluator") as span:
+        try:
+            completion = await asyncio.wait_for(
+                llm.complete(
+                    f"Passages:\n\n{context.context}\n\nEnd of passages.\n\n"
+                    f"Question: {question}",
+                    system_prompt=EVALUATION_PROMPT,
+                    max_tokens=MAX_TOKENS,
+                ),
+                timeout=settings.evaluation_timeout_seconds,
+            )
+            text = completion.text
+            parsed = ModelEvaluation.model_validate_json(
+                text[text.find("{") : text.rfind("}") + 1]
+            )
+        except (LLMProviderError, TimeoutError, ValidationError) as error:
+            # Validation errors quote model output, so log only the type.
+            logger.warning(
+                "Evidence evaluation failed: %s; details=%s",
+                type(error).__name__,
+                error.errors(include_input=False)
+                if isinstance(error, ValidationError)
+                else str(error),
+            )
+            raise EvaluationError(
+                "The retrieved evidence could not be evaluated."
+            ) from (error)
+        result = _decide(parsed, {s.source_id for s in context.sources})
+        span.update(
+            relevance=result.relevance,
+            coverage=result.coverage,
+            sufficient=result.sufficient,
+            issues=result.issues,
         )
-        text = completion.text
-        parsed = ModelEvaluation.model_validate_json(
-            text[text.find("{") : text.rfind("}") + 1]
-        )
-    except (LLMProviderError, TimeoutError, ValidationError) as error:
-        # Validation errors quote model output, so log only the type.
-        logger.warning(
-            "Evidence evaluation failed: %s; details=%s",
-            type(error).__name__,
-            error.errors(include_input=False)
-            if isinstance(error, ValidationError)
-            else str(error),
-        )
-        raise EvaluationError("The retrieved evidence could not be evaluated.") from (
-            error
-        )
-    return _decide(parsed, {s.source_id for s in context.sources})
+        return result

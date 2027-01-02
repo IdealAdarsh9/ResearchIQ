@@ -9,6 +9,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from researchiq.core.config import settings
+from researchiq.core.observability import current_span, observe
 from researchiq.schemas.agentic import (
     AgenticRequest,
     AgenticResponse,
@@ -266,7 +267,13 @@ async def _gather_evidence(
         }
         carried = [c for c in current.candidates if c.chunk_id in useful]
         try:
-            corrected = await attempt(retry.query, retry.plan, carried)
+            with observe(
+                "self_correction_retry",
+                attempt=attempts,
+                reason=reason,
+                strategy=retry.plan.strategy,
+            ):
+                corrected = await attempt(retry.query, retry.plan, carried)
             if current.context.sources and not corrected.context.sources:
                 break  # keep the passages that were found, not an empty retry
             current = corrected
@@ -282,6 +289,16 @@ async def _gather_evidence(
 def _log(outcome: _Outcome) -> None:
     """Metadata only: no question, passage or answer text."""
     final = outcome.attempt
+    current_span().update(
+        initial_strategy=outcome.initial_strategy,
+        final_strategy=final.plan.strategy,
+        retrieval_attempts=outcome.attempts,
+        verdict=final.verdict,
+        context_chunks=final.context.total_chunks,
+        context_tokens=final.context.total_tokens,
+        retry_reason=outcome.retry_reason,
+        fallbacks=outcome.fallbacks,
+    )
     logger.info(
         "agentic strategy=%s->%s attempts=%d verdict=%s chunks=%d reason=%s "
         "fallbacks=%s",

@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 import researchiq.models  # noqa: F401  (registers tables)
+from researchiq.core import observability
 from researchiq.core.config import settings
 from researchiq.database.base import Base
 from researchiq.database.session import get_db
@@ -27,6 +28,8 @@ def _test_url():
 def no_real_credentials(monkeypatch):
     """Tests must never reach a paid API with the developer's key."""
     monkeypatch.setattr(settings, "embedding_api_key", None)
+    monkeypatch.setattr(settings, "langfuse_enabled", False)
+    observability.reset()
     monkeypatch.setattr(settings, "groq_api_key", None)
     monkeypatch.setattr(settings, "reranker_api_key", None)
 
